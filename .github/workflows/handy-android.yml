@@ -1,0 +1,83 @@
+# Handy-Fork: baut die arm64-APK als "Starling Dev" (io.github.juanluci.starling.dev).
+# Startet nur per Hand: Actions -> Handy APK -> Run workflow, oder `gh workflow run handy-android.yml`.
+# Regeln: keine Geheimnisse im Code, Secrets nur ueber GitHub Secrets, APK nur kurz aufbewahren.
+name: Handy APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "fast = schneller im Spiel (Standard), quick = schneller gebaut"
+        type: choice
+        default: fast
+        options: [fast, quick]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: handy-apk
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Android build-tools, platform, NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "build-tools;35.0.0" "platforms;android-36" "ndk;28.2.13676358" > /dev/null
+      - name: Rust fuer Android und cargo-ndk
+        run: |
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: handy-arm64-${{ inputs.profile }}
+      # Das fast-Profil braucht beim Spiel-Crate mehr als 16 GB RAM (wie bei Starlings Release-Builds):
+      # Swap auf der grossen Temp-Platte, 3 Jobs statt 4.
+      - name: Swap fuer das fast-Profil
+        if: inputs.profile == 'fast'
+        run: |
+          sudo swapoff -a || true
+          where=/mnt size=20G
+          avail=$(df --output=avail -BG "$where" 2>/dev/null | tail -1 | tr -dc 0-9)
+          if [ "${avail:-0}" -lt 30 ]; then where=$RUNNER_TEMP size=10G; fi
+          sudo fallocate -l "$size" "$where/handy.swap"
+          sudo chmod 600 "$where/handy.swap"
+          sudo mkswap "$where/handy.swap" > /dev/null
+          sudo swapon "$where/handy.swap"
+          free -h
+          echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
+      # Fester Debug-Schluessel, damit jede neue APK ueber die alte installiert werden kann.
+      - name: Debug-Schluessel
+        env:
+          KEYSTORE: ${{ secrets.HANDY_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE" || { echo "::error::Secret HANDY_DEBUG_KEYSTORE_BASE64 fehlt"; exit 1; }
+          mkdir -p target/android
+          echo "$KEYSTORE" | base64 -d > target/android/debug.keystore
+      - name: APK bauen
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: python packaging/android/build_apk.py --abi arm64-v8a --profile "$PROFILE" --dev
+      - name: Schluessel entfernen
+        if: always()
+        run: rm -f target/android/debug.keystore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starling-handy-apk
+          path: target/android/starling-*.apk
+          if-no-files-found: error
+          retention-days: 3
