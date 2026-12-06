@@ -2207,6 +2207,8 @@ impl crate::game::ClientGame<'_> {
                         self.stats_frame(frame, cpu, gpu);
                     }
                     self.perf_lab_frame(lab_sample);
+                    // Handy fork: Vorrendern (game/handy/prerender.rs).
+                    self.handy_prerender_frame();
                     self.limit_frame(limit);
                     let paused = self.pauses_game();
                     if paused != self.common.pause {

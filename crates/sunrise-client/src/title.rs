@@ -31,6 +31,8 @@ mod create_world;
 mod draw;
 mod edit_world;
 mod experiments;
+// Handy fork: Vorrendern in Select World (title/handy.rs).
+mod handy;
 mod flat;
 mod missing_biome_regions;
 mod missing_mods;
@@ -363,6 +365,9 @@ pub enum Action {
     /// Starling on Android: back to the launcher (Horizon Android's, `ha_launcher`), where the
     /// instance that opens directly is chosen.
     Launcher,
+    /// Handy fork: open `folder` and pregenerate `radius` blocks around its spawn in the
+    /// Overworld, the Nether and the End (title/handy.rs, game/handy/prerender.rs).
+    Prerender { folder: String, radius: u32 },
 }
 /// Identity of a widget focused by game-level keyboard/controller navigation on a [`Title`] screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2637,6 +2642,12 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 let folder = world.folder.clone();
                 self.return_to_list(Some(&folder));
                 Action::None
+            }
+            (Mode::Select { worlds, selected }, Some(id)) if handy::owns(id) => {
+                let folder = selected
+                    .and_then(|i| worlds.get(i))
+                    .map(|w| w.folder.clone());
+                handy::select_click(folder, id)
             }
             (Mode::Select { .. }, Some(11)) => {
                 self.create_return_to_main = false;

@@ -1254,6 +1254,10 @@ pub mod world_content;
 #[cfg(feature = "client")]
 #[path = "world/world_ops_client.rs"]
 pub(in crate::game) mod world_ops_client;
+// Handy fork: Vorrendern (game/handy/prerender.rs).
+#[cfg(feature = "client")]
+#[path = "handy/prerender.rs"]
+pub(in crate::game) mod handy_prerender;
 
 #[cfg(feature = "client")]
 /// Actual parent screen pushed by child-screen navigation (`mod_screen_open_child`,

@@ -216,7 +216,7 @@ impl Title {
                 } else {
                     lang::get_or("selectWorld.select", "Play Selected World")
                 };
-                vec![
+                let mut buttons = vec![
                     b(
                         (w / 2.0).floor() - 154.0,
                         h - 52.0,
@@ -265,7 +265,10 @@ impl Title {
                         true,
                         12,
                     ),
-                ]
+                ];
+                // Handy fork: Vorrendern in Re-Create's place (title/handy.rs).
+                super::handy::select_buttons(&mut buttons, world.is_some_and(WorldEntry::can_play));
+                buttons
             }
             Mode::Create {
                 creative, options, ..
