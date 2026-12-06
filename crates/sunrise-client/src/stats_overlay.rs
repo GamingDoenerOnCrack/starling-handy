@@ -1,6 +1,6 @@
 //! Starling's Stats overlay: frames with the 1% low, CPU and GPU
 //! time, the process's memory and the GPU's, chunks, meshing and draws, temperatures and
-//! throttling, the render distance and the graphics backend, in a panel at the top left. The
+//! throttling, the render distance and the graphics backend, in a panel at the top right. The
 //! same numbers are `sunrise-ctl perf`'s reply.
 use crate::{
     system_stats::{SystemSample, thermal_name},
@@ -206,8 +206,12 @@ impl StatsView {
         lines
     }
 
-    /// The panel at the top left, under the other overlays.
+    /// The panel at the top right, under the other overlays. Handy fork: moved from the top left
+    /// (where it hid the "H" hub button) and held off the edges, so a phone's rounded display
+    /// corners don't cut off the frame rate (Galaxy A57: 113 px corner radius, about 73 dp).
     pub fn draw(&self, ui: &mut Ui) {
+        const TOP: f32 = 12.0;
+        const RIGHT: f32 = 36.0;
         let lines = self.lines();
         let (size, step, pad) = (10.0, 13.0, 6.0);
         let width = lines
@@ -216,9 +220,10 @@ impl StatsView {
             .fold(0.0, f32::max)
             + 2.0 * pad;
         let height = lines.len() as f32 * step + 2.0 * pad - 3.0;
+        let left = (ui.w - RIGHT - width).max(6.0);
         ui.rounded(
-            6.0,
-            6.0,
+            left,
+            TOP,
             width,
             height,
             6.0,
@@ -228,8 +233,8 @@ impl StatsView {
             ui.text(
                 Face::Regular,
                 size,
-                6.0 + pad,
-                6.0 + pad + i as f32 * step,
+                left + pad,
+                TOP + pad + i as f32 * step,
                 *tint,
                 line,
             );
