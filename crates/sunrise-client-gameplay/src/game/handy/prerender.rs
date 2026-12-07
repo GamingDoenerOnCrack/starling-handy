@@ -212,6 +212,16 @@ impl crate::game::ClientGame<'_> {
         let atlas = &self.client.gui.atlas;
         let (w, h) = (hud.width, hud.height);
         sunrise_client::ui::menu_background(&mut hud, atlas, 0.0, 0.0, w, h, false);
+        // A dark box behind the lines, so they read over any panorama.
+        let (box_w, box_h) = (340.0_f32.min(w - 8.0), 104.0);
+        hud.fill(
+            atlas,
+            ((w - box_w) / 2.0).floor(),
+            (h / 2.0).floor() - 62.0,
+            box_w,
+            box_h,
+            sunrise_client::hud::rgba(0, 0, 0, 170),
+        );
         sunrise_client::level_loading::draw_progress(&mut hud, atlas, &title, fraction);
         let centered = |hud: &mut HudBatch, line: &str, y: f32, color: u32| {
             let tw = HudBatch::text_width(atlas, line);
