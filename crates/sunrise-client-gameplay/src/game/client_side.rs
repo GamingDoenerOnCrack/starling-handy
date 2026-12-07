@@ -1258,6 +1258,10 @@ pub(in crate::game) mod world_ops_client;
 #[cfg(feature = "client")]
 #[path = "handy/prerender.rs"]
 pub(in crate::game) mod handy_prerender;
+// Handy fork: far terrain under a camera high above the ground (game/handy/lod_reach.rs).
+#[cfg(feature = "client")]
+#[path = "handy/lod_reach.rs"]
+pub(in crate::game) mod handy_lod_reach;
 
 #[cfg(feature = "client")]
 /// Actual parent screen pushed by child-screen navigation (`mod_screen_open_child`,

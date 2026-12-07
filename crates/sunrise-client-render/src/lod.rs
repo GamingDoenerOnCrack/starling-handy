@@ -8,6 +8,8 @@ use crate::{
     streaming::{LodSource, WorkerContext},
 };
 mod detail;
+// Handy fork: detail that falls off gently from full-detail terrain (lod/handy.rs).
+mod handy;
 mod kept;
 mod mesh;
 pub mod packed;
@@ -424,7 +426,9 @@ impl Plan {
         // How many tile sizes away a tile splits at Full detail, doubled: 8,
         // and 10 once split.
         let doubled: i64 = if held { 20 } else { 16 };
-        let split = i64::from(key.size()) * doubled / (2 << coarseness.min(4));
+        // Handy fork: finer next to full-detail terrain, Far Detail's own farther out (lod/handy.rs).
+        let here = handy::coarseness_at(coarseness, i64::from(key.distance(camera)), detail);
+        let split = i64::from(key.size()) * doubled / (2 << here.min(4));
         // A zoomed view magnifies the tiles its cone covers, so those split
         // further; every other tile keeps the plan it would have had
         // ([`ZoomAim`]).

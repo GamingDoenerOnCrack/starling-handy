@@ -310,13 +310,22 @@ impl crate::game::ClientGame<'_> {
                     self.client.streaming.center,
                     self.client.streaming.radius,
                 );
-                let covered = (self.client.lod_covered_at != Some(at)).then(|| {
+                // Handy fork: columns too far below a high camera to be drawn are left to far
+                // terrain, or a hole opens under it (game/handy/lod_reach.rs).
+                let camera_y = camera_pos.map_or(player.position.y, |c| c[1]);
+                let reach_moved =
+                    crate::game::client_side::handy_lod_reach::reach_moved(camera_y, at.2);
+                let world = &self.common.world;
+                let covered = (self.client.lod_covered_at != Some(at) || reach_moved).then(|| {
                     self.client.lod_covered_at = Some(at);
                     sunrise_level::spans::time("lod_covered_set", || {
                         renderer
                             .lod_detail_columns()
                             .filter(|&(x, z)| {
                                 sunrise_level::chunk_streamer::in_view_distance(at.1, at.2, x, z)
+                                    && crate::game::client_side::handy_lod_reach::column_reached(
+                                        world, x, z, camera_y, at.2,
+                                    )
                             })
                             .collect()
                     })
