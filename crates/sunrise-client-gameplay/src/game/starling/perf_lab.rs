@@ -1517,7 +1517,8 @@ impl crate::game::ClientGame<'_> {
 
     /// Whether Calibrate... runs: the touch controls hide and take no finger meanwhile.
     pub(super) fn perf_calibrating(&self) -> bool {
-        self.client.perf_lab.calibration.is_some()
+        // Handy fork: Vorrendern's loading screen takes no finger either (game/handy/prerender.rs).
+        self.client.perf_lab.calibration.is_some() || super::handy_prerender::active()
     }
 
     /// Each frame while Calibrate... runs: the player counts as present (no idle frame cap), the

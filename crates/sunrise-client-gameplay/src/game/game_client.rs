@@ -4290,6 +4290,13 @@ impl crate::game::ClientGame<'_> {
             }
             return Ok(false);
         }
+        // Handy fork: Vorrendern's loading screen in place of the world (game/handy/prerender.rs).
+        if let Some(hud) = self.handy_prerender_hud()
+            && let Some(renderer) = &mut self.client.renderer.0
+        {
+            drop(prepare);
+            return renderer.render(&loading_frame(&hud), None);
+        }
         let Some(size) = self
             .client
             .renderer

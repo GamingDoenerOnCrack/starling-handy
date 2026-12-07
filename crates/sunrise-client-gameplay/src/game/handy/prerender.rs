@@ -1,16 +1,19 @@
 //! Handy fork: Vorrendern. Select World's Vorrendern button (sunrise-client's `title/handy.rs`)
-//! asks for a world and a radius; the world opens, Sunrise's `/pregen` runs as its console in the
-//! Overworld, the Nether and the End one after the other, a line over the hotbar says how far it
-//! is, and the world saves and closes once all three are done. Far terrain (LOD Distance) is
+//! asks for a world and a radius; the world opens behind its loading screen, Sunrise's `/pregen`
+//! runs as its console in the Overworld, the Nether and the End one after the other, and the world
+//! saves and closes once all three are done. Meanwhile a loading screen of its own stands in for
+//! the world (`handy_prerender_hud`): the world is never drawn, so the GPU rests and the phone's
+//! cores go to the generation. Back (the pause menu) stops the run. Far terrain (LOD Distance) is
 //! raised to the area afterwards, so what was generated also shows from afar.
 //!
 //! The run is process-wide state of its own (one game per process), so the game's structs stay as
 //! Sunrise has them and a sync meets only the few lines that call in here.
-use sunrise_client::text::Text;
-use sunrise_gameplay_common::game::owner_link::{ControlRequest, OwnerRequest};
+use super::Screen;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
+use sunrise_client::hud::HudBatch;
+use sunrise_gameplay_common::game::owner_link::{ControlRequest, OwnerRequest};
 
 /// Once in the world, this long before the first task starts (spawn chunks and light settle).
 const SETTLE: Duration = Duration::from_secs(3);
@@ -18,8 +21,8 @@ const SETTLE: Duration = Duration::from_secs(3);
 const ASK_EVERY: Duration = Duration::from_secs(1);
 /// How long the world may take to open.
 const OPEN_LIMIT: Duration = Duration::from_secs(180);
-/// The finished line shows this long before the world closes.
-const DONE_SHOWN: Duration = Duration::from_secs(4);
+/// The finished screen shows this long before the world closes.
+const DONE_SHOWN: Duration = Duration::from_secs(3);
 /// The farthest LOD Distance the run sets on its own (chunks): beyond it a phone's GPU suffers.
 const LOD_LIMIT: u32 = 128;
 
@@ -27,13 +30,13 @@ type Answer = (Vec<String>, Option<(bool, i32)>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// The world is opening.
+    /// The world is opening (the game's own loading screen).
     Opening,
     /// In the world since then: the next dimension's task starts after `SETTLE`.
     Settling(Instant),
     /// A task runs and its progress is asked for.
     Running,
-    /// All done: the line says so, then the world closes.
+    /// All done: the screen says so, then the world closes.
     Done(Instant),
     /// The world is closing; the run ends on the title screen.
     Closing,
@@ -60,14 +63,37 @@ struct Run {
     pregen_before: bool,
     pending: Option<(Asked, Receiver<Answer>)>,
     last_ask: Instant,
-    last_line: Instant,
-    line: String,
+    /// The loading screen: its heading, the line under the bar, and the bar.
+    title: String,
+    detail: String,
+    fraction: f32,
+}
+
+impl Run {
+    fn heading(&self) -> String {
+        format!(
+            "Vorrendern: {} ({}/{})",
+            self.steps[self.step].name,
+            self.step + 1,
+            self.steps.len()
+        )
+    }
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
 fn run() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a run is on: the touch controls hide and take no finger meanwhile (perf_lab's
+/// `perf_calibrating`). Never waits: the run's own frame may hold the lock.
+pub(in crate::game) fn active() -> bool {
+    match RUN.try_lock() {
+        Ok(r) => r.is_some(),
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+    }
 }
 
 /// The three tasks: the Overworld around its spawn, the Nether an eighth as far (a Nether block
@@ -91,18 +117,23 @@ fn steps(radius: u32) -> Vec<Step> {
     ]
 }
 
-/// "Pregenerating minecraft:overworld: 6093 of 12061 chunks (50.5%), 201.7 chunks/s, 30s left"
-/// as the line over the hotbar says it.
-fn progress(status: &str) -> Option<String> {
+/// "Pregenerating minecraft:overworld: 6093 of 12061 chunks (50.5%), 201.7 chunks/s, 30s left":
+/// the line under the bar, and the bar.
+fn progress(status: &str) -> Option<(String, f32)> {
     let rest = status.strip_prefix("Pregenerating ")?;
     let (_, numbers) = rest.split_once(": ")?;
-    Some(
-        numbers
-            .replace(" of ", " von ")
-            .replace(" chunks/s", " Chunks/s")
-            .replace(" chunks", " Chunks")
-            .replace(" left", " übrig"),
-    )
+    let percent = numbers
+        .split_once('(')
+        .and_then(|(_, p)| p.split_once('%'))
+        .and_then(|(p, _)| p.trim().parse::<f32>().ok())
+        .unwrap_or(0.0);
+    let line = numbers
+        .replace(" of ", " von ")
+        .replace(" chunks/s", " Chunks/s")
+        .replace(" chunks", " Chunks")
+        .replace(" left", " übrig")
+        .replace("unknown", "?");
+    Some((line, percent / 100.0))
 }
 
 fn minutes(d: Duration) -> String {
@@ -135,8 +166,9 @@ impl crate::game::ClientGame<'_> {
             pregen_before,
             pending: None,
             last_ask: now,
-            last_line: now,
-            line: "Vorrendern: Welt wird geöffnet …".into(),
+            title: "Vorrendern".into(),
+            detail: "Welt wird geöffnet …".into(),
+            fraction: 0.0,
         });
         if let Err(e) = self.open_world(folder, None, None, false, None) {
             self.common.options.pregen = pregen_before;
@@ -158,7 +190,45 @@ impl crate::game::ClientGame<'_> {
             .then_some(answer)
     }
 
-    /// Each frame: the run's next move, and its line over the hotbar once a second.
+    /// The frame while a run holds the world: its loading screen, drawn in place of the world and
+    /// the HUD. `None` when there is no run, or while the world opens or closes.
+    pub(in crate::game) fn handy_prerender_hud(&self) -> Option<HudBatch> {
+        if self.player.is_none() || self.client.title.0.is_some() {
+            return None;
+        }
+        let (title, detail, fraction) = {
+            let guard = RUN.try_lock().ok()?;
+            let r = guard.as_ref()?;
+            if matches!(r.phase, Phase::Opening | Phase::Closing) {
+                return None;
+            }
+            (r.title.clone(), r.detail.clone(), r.fraction)
+        };
+        let renderer = self.client.renderer.0.as_ref()?;
+        let mut hud = HudBatch::new(
+            [renderer.config.width, renderer.config.height],
+            self.client.settings.gui_scale_inputs(),
+        );
+        let atlas = &self.client.gui.atlas;
+        let (w, h) = (hud.width, hud.height);
+        sunrise_client::ui::menu_background(&mut hud, atlas, 0.0, 0.0, w, h, false);
+        sunrise_client::level_loading::draw_progress(&mut hud, atlas, &title, fraction);
+        let centered = |hud: &mut HudBatch, line: &str, y: f32, color: u32| {
+            let tw = HudBatch::text_width(atlas, line);
+            hud.text(atlas, line, ((w - tw) / 2.0).floor(), y, color, true);
+        };
+        let middle = (h / 2.0).floor();
+        centered(&mut hud, &detail, middle - 28.0, u32::MAX);
+        centered(
+            &mut hud,
+            "Zurück-Geste: abbrechen (Fertiges bleibt gespeichert)",
+            middle + 30.0,
+            sunrise_client::hud::rgba(160, 160, 160, 255),
+        );
+        Some(hud)
+    }
+
+    /// Each frame: the run's next move.
     pub(in crate::game) fn handy_prerender_frame(&mut self) {
         let mut guard = run();
         let Some(r) = guard.as_mut() else {
@@ -168,7 +238,7 @@ impl crate::game::ClientGame<'_> {
         let on_title = self.client.title.0.is_some();
         let in_world = self.player.is_some() && !on_title && self.client.integrated.is_some();
         // The tasks report to the chat (their start, every few seconds, each status asked for);
-        // the line over the hotbar says it all, so the chat is cleared of them.
+        // the loading screen says it all, so the chat is cleared of them.
         if in_world
             && self
                 .client
@@ -180,11 +250,19 @@ impl crate::game::ClientGame<'_> {
         {
             self.client.chat_ui.chat.clear();
         }
-        let mut end: Option<&'static str> = None;
+        // Back opens the pause menu, which would pause the world's server: the run stops there,
+        // and the world saves and closes with what is done.
+        let backed_out = in_world
+            && matches!(r.phase, Phase::Settling(_) | Phase::Running)
+            && (self.client.screen == Screen::Paused || self.pause);
+        let mut end: Option<&'static str> = backed_out.then_some("abgebrochen");
         match r.phase {
+            _ if end.is_some() => {}
             Phase::Opening => {
                 if in_world {
                     r.phase = Phase::Settling(now);
+                    r.title = r.heading();
+                    r.detail = "Startet …".into();
                 } else if now.duration_since(r.began) > OPEN_LIMIT {
                     end = Some("Welt ließ sich nicht öffnen");
                 }
@@ -217,26 +295,26 @@ impl crate::game::ClientGame<'_> {
                                 if lines.iter().any(|l| l.contains("nknown")) {
                                     end = Some("/pregen fehlt");
                                 }
-                            } else if let Some(p) = progress(&first) {
-                                r.line = format!(
-                                    "Vorrendern {} ({}/{}): {p}",
-                                    r.steps[r.step].name,
-                                    r.step + 1,
-                                    r.steps.len()
-                                );
+                            } else if let Some((detail, fraction)) = progress(&first) {
+                                r.detail = detail;
+                                r.fraction = fraction;
                             } else if first.contains("No pregeneration") {
                                 log::info!("Handy: Vorrendern: {} fertig", r.steps[r.step].name);
                                 r.step += 1;
+                                r.fraction = 0.0;
                                 if r.step < r.steps.len() {
                                     r.phase = Phase::Settling(now);
-                                    r.line = format!("Vorrendern: {} …", r.steps[r.step].name);
+                                    r.title = r.heading();
+                                    r.detail = "Startet …".into();
                                 } else {
                                     r.phase = Phase::Done(now);
-                                    r.line = format!(
-                                        "Vorrendern fertig ({} Min.), Welt wird gespeichert",
+                                    r.step = r.steps.len() - 1;
+                                    r.title = "Vorrendern fertig".into();
+                                    r.detail = format!(
+                                        "in {} Min., Welt wird gespeichert",
                                         minutes(now.duration_since(r.began))
                                     );
-                                    r.last_line = now - ASK_EVERY;
+                                    r.fraction = 1.0;
                                 }
                             }
                         }
@@ -279,19 +357,13 @@ impl crate::game::ClientGame<'_> {
             if let Some(r) = r {
                 log::warn!("Handy: Vorrendern beendet: {why}");
                 self.common.options.pregen = r.pregen_before;
-                if !on_title {
-                    self.client
-                        .titles
-                        .set_overlay(Text::literal(format!("Vorrendern: {why}")), false);
+                // Out of the world it held, saved with what is done; the pause menu goes with it.
+                if in_world {
+                    if let Err(e) = self.close_world() {
+                        log::warn!("Handy: Vorrendern: Welt schließen: {e}");
+                    }
                 }
             }
-            return;
-        }
-        if in_world && now.duration_since(r.last_line) >= ASK_EVERY {
-            r.last_line = now;
-            let line = r.line.clone();
-            drop(guard);
-            self.client.titles.set_overlay(Text::literal(line), false);
         }
     }
 
