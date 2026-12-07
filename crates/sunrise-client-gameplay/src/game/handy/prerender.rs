@@ -167,6 +167,19 @@ impl crate::game::ClientGame<'_> {
         let now = Instant::now();
         let on_title = self.client.title.0.is_some();
         let in_world = self.player.is_some() && !on_title && self.client.integrated.is_some();
+        // The tasks report to the chat (their start, every few seconds, each status asked for);
+        // the line over the hotbar says it all, so the chat is cleared of them.
+        if in_world
+            && self
+                .client
+                .chat_ui
+                .chat
+                .recent_lines(1)
+                .first()
+                .is_some_and(|l| l.contains("regenerat"))
+        {
+            self.client.chat_ui.chat.clear();
+        }
         let mut end: Option<&'static str> = None;
         match r.phase {
             Phase::Opening => {
