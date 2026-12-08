@@ -260,6 +260,8 @@ impl crate::game::ClientGame<'_> {
             .mobile
             .ui
             .refresh_presets_cache(self.client.mobile.controls.settings.control_style);
+        // Handy fork: a Zoom button, once (game/handy/zoom.rs).
+        self.handy_zoom_button();
     }
     pub(in crate::game) fn mobile_keyboard_active(&self) -> bool {
         mobile_platform::active()
@@ -682,7 +684,8 @@ impl crate::game::ClientGame<'_> {
             self.client.settings.invert_y,
             // Sunrise retired its mods' zoom (`native_zoom`): mods scale turning through
             // `CalculatePlayerTurn` now, which a touch's turn doesn't go through.
-            1.0,
+            // Handy fork: the fork's own zoom slows it (game/handy/zoom.rs).
+            crate::game::client_side::handy_zoom::turn_scale(),
         );
         if self.client.mobile.ui.virtual_mouse {
             let speed = self
@@ -932,6 +935,8 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub(super) fn android_custom_token_edge(&mut self, token: &str, down: bool) {
+        // Handy fork: the Zoom button (game/handy/zoom.rs).
+        crate::game::client_side::handy_zoom::custom_token(token, down);
         let ticking = self.client.title.0.is_none()
             && self.client.screen == Screen::Playing
             && !self.pause

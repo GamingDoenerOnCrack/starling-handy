@@ -264,6 +264,9 @@ fn nearly_full(name: &str) -> bool {
     matches!(
         name,
         "minecraft:powder_snow"
+            // Handy fork: snow layers, or snowy slopes turn green or grey where far terrain
+            // starts (the full block is a step up at most, unseen from afar).
+            | "minecraft:snow"
             | "minecraft:dirt_path"
             | "minecraft:farmland"
             | "minecraft:honey_block"

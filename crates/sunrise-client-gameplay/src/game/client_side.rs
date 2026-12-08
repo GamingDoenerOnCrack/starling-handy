@@ -1262,6 +1262,13 @@ pub(in crate::game) mod handy_prerender;
 #[cfg(feature = "client")]
 #[path = "handy/lod_reach.rs"]
 pub(in crate::game) mod handy_lod_reach;
+// Handy fork: zoom (game/handy/zoom.rs) and the End seen whole (game/handy/end_view.rs).
+#[cfg(feature = "client")]
+#[path = "handy/zoom.rs"]
+pub(in crate::game) mod handy_zoom;
+#[cfg(feature = "client")]
+#[path = "handy/end_view.rs"]
+pub(in crate::game) mod handy_end_view;
 
 #[cfg(feature = "client")]
 /// Actual parent screen pushed by child-screen navigation (`mod_screen_open_child`,

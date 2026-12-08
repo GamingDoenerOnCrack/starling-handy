@@ -97,10 +97,11 @@ pub(in crate::game) fn active() -> bool {
 }
 
 /// The three tasks: the Overworld around its spawn, the Nether an eighth as far (a Nether block
-/// is eight of the Overworld's, so the same ground through portals), the End around its island.
+/// is eight of the Overworld's, so the same ground through portals), the End around its island as
+/// far as the Overworld: its small islands and chorus show from afar only where they exist.
 fn steps(radius: u32) -> Vec<Step> {
     let nether = (radius / 8).max(256);
-    let end = radius.min(2500);
+    let end = radius;
     vec![
         Step {
             name: "Oberwelt",

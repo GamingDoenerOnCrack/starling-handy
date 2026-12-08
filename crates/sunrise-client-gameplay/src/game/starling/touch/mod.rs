@@ -846,6 +846,10 @@ impl crate::game::ClientGame<'_> {
         }
         #[cfg(target_os = "android")]
         if self.mobile_controls_enabled() {
+            // Handy fork: two fingers on the right half pinch the zoom (game/handy/zoom.rs).
+            if self.handy_pinch_touch(t, event_loop, id) {
+                return true;
+            }
             self.mobile_touch(t, event_loop, id);
             return true;
         }

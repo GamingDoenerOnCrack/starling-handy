@@ -259,6 +259,8 @@ impl crate::game::ClientGame<'_> {
             Some(offer) => g.lod_distance.min(offer.distance),
             None => g.lod_distance,
         };
+        // Handy fork: the End seen whole (game/handy/end_view.rs).
+        let distance = crate::game::client_side::handy_end_view::distance(distance, self.end_skybox());
         (distance, g.far_detail.coarseness())
     }
 
@@ -277,6 +279,10 @@ impl crate::game::ClientGame<'_> {
     /// LOD Distance as far terrain uses it (`graphics::lod_distance_capped`).
     pub(in crate::game::client_side) fn lod_distance(&self) -> u32 {
         let (distance, _) = self.far_terrain_choice();
+        // Handy fork: no phone cap in the End, which is mostly void (game/handy/end_view.rs).
+        if self.end_skybox() {
+            return distance.min(sunrise_client::lod::MAX_CHUNKS);
+        }
         match &self.client.renderer.0 {
             Some(renderer) => sunrise_client::graphics::lod_distance_capped(
                 distance,

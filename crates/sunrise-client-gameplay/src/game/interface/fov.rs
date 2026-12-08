@@ -211,11 +211,13 @@ impl ClientGame<'_> {
         );
         let mut degrees = vanilla;
         self.native_compute_fov(partial, camera, &mut degrees);
-        if degrees.is_finite() && (1.0..=179.0).contains(&degrees) {
+        let degrees = if degrees.is_finite() && (1.0..=179.0).contains(&degrees) {
             degrees
         } else {
             vanilla
-        }
+        };
+        // Handy fork: zoom (game/handy/zoom.rs).
+        self.handy_zoom_fov(degrees)
     }
     /// How many times the view is magnified right now: the player's field of
     /// view over the one actually in use, and 1 when nothing is zooming.
@@ -239,7 +241,10 @@ impl ClientGame<'_> {
         &self,
         camera: [f64; 3],
     ) -> Option<sunrise_client::lod::ZoomAim> {
-        if !self.client.settings.extras.lod_zoom_detail {
+        // Handy fork: the fork's zoom sharpens far terrain too (game/handy/zoom.rs).
+        if !self.client.settings.extras.lod_zoom_detail
+            && !crate::game::client_side::handy_zoom::zooming()
+        {
             return None;
         }
         let yaw = self

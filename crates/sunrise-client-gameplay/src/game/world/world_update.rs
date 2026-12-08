@@ -161,6 +161,8 @@ impl crate::game::ClientGame<'_> {
         }
         let (far_distance, far_coarseness) =
             sunrise_level::spans::time("far_terrain_choice", || self.far_terrain_choice());
+        // Handy fork: no phone cap in the End (game/handy/end_view.rs).
+        let handy_end = self.end_skybox();
         // Terrain still on its way from the server (single player's integrated one
         // too): the view's outermost columns not all in, or its events not all handled.
         let radius = match &self.client.remote {
@@ -296,11 +298,15 @@ impl crate::game::ClientGame<'_> {
                 arriving || (meshing && self.client.view_arrival.recent(now)) || sampling,
             );
             if let (Some(lod), Some(player)) = (&mut self.client.lod.0, &self.common.player) {
-                let lod_distance = sunrise_client::graphics::lod_distance_capped(
-                    far_distance,
-                    &renderer.info,
-                    self.client.settings.sunrise.far_detail,
-                );
+                let lod_distance = if handy_end {
+                    far_distance.min(sunrise_client::lod::MAX_CHUNKS)
+                } else {
+                    sunrise_client::graphics::lod_distance_capped(
+                        far_distance,
+                        &renderer.info,
+                        self.client.settings.sunrise.far_detail,
+                    )
+                };
                 lod.set_near_loading(self.client.streaming.terrain_loading());
                 lod.set_far_coarseness(far_coarseness);
                 // The covered columns change only with the complete ones and
