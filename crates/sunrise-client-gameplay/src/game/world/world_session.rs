@@ -47,7 +47,11 @@ impl crate::game::ClientGame<'_> {
             }
             Action::Play { folder } => self.open_world(&folder, None, None, false, None)?,
             // Handy fork: Vorrendern (game/handy/prerender.rs).
-            Action::Prerender { folder, radius } => self.handy_prerender_start(&folder, radius)?,
+            Action::Prerender {
+                folder,
+                radius,
+                far_only,
+            } => self.handy_prerender_start(&folder, radius, far_only)?,
             Action::Create {
                 folder,
                 name,

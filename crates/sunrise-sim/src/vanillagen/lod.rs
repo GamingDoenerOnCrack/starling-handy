@@ -90,9 +90,15 @@ impl Builder {
         let (tx, results) = mpsc::channel();
         // Idle priority, and within far terrain's share of the cores
         // (`lod::decoration_threads`).
-        let count = sunrise_level::lod_data::decoration_threads(sunrise_threads::worker_count());
-        let threads = (0..count)
-            .map(|_| Self::spawn(terrain.clone(), shared.clone(), tx.clone(), background))
+        let cores = sunrise_threads::worker_count();
+        let count = sunrise_level::lod_data::decoration_threads(cores);
+        // Handy fork: more threads, of which Sunrise's count works, and the rest only while the
+        // player stands still or a sweep runs (`sunrise_level::handy::decoration_active`).
+        let started = sunrise_level::handy::decoration_threads(count, cores);
+        let threads = (0..started)
+            .map(|index| {
+                Self::spawn(terrain.clone(), shared.clone(), tx.clone(), background, (index, count, started))
+            })
             .collect();
         Self {
             shared,
@@ -105,6 +111,8 @@ impl Builder {
         worker: Arc<Shared>,
         tx: mpsc::Sender<LodDetail>,
         background: bool,
+        // Handy fork: this thread's index, Sunrise's count and the threads started.
+        (index, count, started): (usize, usize, usize),
     ) -> thread::JoinHandle<()> {
         std::thread::Builder::new()
             .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
@@ -118,6 +126,13 @@ impl Builder {
                 if !terrain.noise_ground() {
                     worker.stop.store(true, Ordering::Relaxed);
                     return;
+                }
+                // Handy fork: an extra thread makes its generator only once it may work.
+                while index >= sunrise_level::handy::decoration_active(count, started) {
+                    if worker.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
                 }
                 // Structure pieces have mutable one-shot placement flags. Sharing
                 // gameplay's seeded pipeline would consume its chests/spawners.
@@ -136,6 +151,14 @@ impl Builder {
                 };
                 let mut state = generator.worker();
                 loop {
+                    // Handy fork: a thread past those that may work now waits.
+                    if index >= sunrise_level::handy::decoration_active(count, started) {
+                        if worker.stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        continue;
+                    }
                     let key = {
                         let mut requests = worker.requests.lock().unwrap();
                         let origin = loop {

@@ -366,8 +366,13 @@ pub enum Action {
     /// instance that opens directly is chosen.
     Launcher,
     /// Handy fork: open `folder` and pregenerate `radius` blocks around its spawn in the
-    /// Overworld, the Nether and the End (title/handy.rs, game/handy/prerender.rs).
-    Prerender { folder: String, radius: u32 },
+    /// Overworld, the Nether and the End, or with `far_only` only far terrain's detail in the
+    /// dimension it was left in (title/handy.rs, game/handy/prerender.rs).
+    Prerender {
+        folder: String,
+        radius: u32,
+        far_only: bool,
+    },
 }
 /// Identity of a widget focused by game-level keyboard/controller navigation on a [`Title`] screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

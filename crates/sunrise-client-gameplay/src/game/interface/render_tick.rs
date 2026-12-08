@@ -298,6 +298,12 @@ impl crate::game::ClientGame<'_> {
         let mut fog = sunrise_client::fog::setup_fog(tables, &self.client.fog, &input);
         if !self.client.settings.sunrise.fog {
             sunrise_client::fog::clear_distance_fog(&mut fog, &input);
+            // Handy fork: a light haze far away (game/handy/far_view.rs).
+            if fog.render_distance_start >= 1e9
+                && let Some((start, end)) = self.handy_haze()
+            {
+                (fog.render_distance_start, fog.render_distance_end) = (start, end);
+            }
         }
         if self.client.title.0.is_none() {
             fog.color = self.native_fog_color_now(

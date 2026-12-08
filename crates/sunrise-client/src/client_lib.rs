@@ -17,6 +17,8 @@ pub mod diagnostics;
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 pub mod ha_launcher;
+// Handy fork: the Handy page and its settings (handy_settings.rs).
+pub mod handy_settings;
 pub mod performance;
 #[cfg(test)]
 #[global_allocator]

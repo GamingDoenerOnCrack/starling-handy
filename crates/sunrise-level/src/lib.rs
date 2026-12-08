@@ -61,6 +61,8 @@ pub mod level_loading;
 pub mod light;
 pub mod light_border;
 pub mod lod_data;
+// Handy fork: the fork's switches and live values (handy.rs).
+pub mod handy;
 pub mod logging;
 pub mod mod_chunk_tickets;
 pub mod options_file;

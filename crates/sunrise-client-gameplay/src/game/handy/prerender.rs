@@ -7,6 +7,10 @@
 //! raised to the area afterwards, so what was generated also shows from afar, and the run waits
 //! while the far terrain's pages of it are built (sunrise-sim's `save/handy_lod.rs`).
 //!
+//! "Nur Fernsicht" (`far_only`) runs no `/pregen`: far terrain's detail is generated for the
+//! dimension the world opens in, within the radius around 0, 0, and kept for far terrain alone
+//! (sunrise-sim's `handy_lod::sweep_start`): no chunk is saved, so it takes far less storage.
+//!
 //! The run is process-wide state of its own (one game per process), so the game's structs stay as
 //! Sunrise has them and a sync meets only the few lines that call in here.
 use super::Screen;
@@ -58,6 +62,8 @@ struct Step {
 
 struct Run {
     radius: u32,
+    /// Far terrain's detail only (`handy_lod::sweep_start`), no `/pregen`.
+    far_only: bool,
     steps: Vec<Step>,
     step: usize,
     phase: Phase,
@@ -153,19 +159,29 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         folder: &str,
         radius: u32,
+        far_only: bool,
     ) -> sunrise_client::Result<()> {
         if run().is_some() {
             log::warn!("Handy: Vorrendern läuft schon");
             return Ok(());
         }
-        log::info!("Handy: Vorrendern {folder}, Radius {radius}");
+        log::info!("Handy: Vorrendern {folder}, Radius {radius}, nur Fernsicht {far_only}");
         let pregen_before = self.common.options.pregen;
         // The world's server offers /pregen from its start (`sync_pregen_option`).
         self.common.options.pregen = true;
         let now = Instant::now();
+        let steps = if far_only {
+            vec![Step {
+                name: "Fernsicht",
+                command: String::new(),
+            }]
+        } else {
+            steps(radius)
+        };
         *run() = Some(Run {
             radius,
-            steps: steps(radius),
+            far_only,
+            steps,
             step: 0,
             phase: Phase::Opening,
             began: now,
@@ -287,6 +303,17 @@ impl crate::game::ClientGame<'_> {
             Phase::Settling(since) => {
                 if !in_world {
                     end = Some("abgebrochen");
+                } else if r.far_only && now.duration_since(since) >= SETTLE {
+                    // Far terrain must have started in the dimension (LOD Distance on).
+                    if sunrise_sim::save::handy_lod::sweep_start(r.radius) {
+                        let dimension = sunrise_sim::save::handy_lod::sweep_dimension()
+                            .unwrap_or_default();
+                        log::info!("Handy: Fernsicht-Lauf {dimension}, Radius {}", r.radius);
+                        r.title = format!("Fernsicht vorrendern ({dimension})");
+                        r.phase = Phase::Running;
+                    } else if now.duration_since(since) >= SETTLE * 10 {
+                        end = Some("Fernsicht ist aus (LOD-Distanz 0?)");
+                    }
                 } else if now.duration_since(since) >= SETTLE {
                     let command = r.steps[r.step].command.clone();
                     log::info!("Handy: Vorrendern: {command}");
@@ -303,6 +330,32 @@ impl crate::game::ClientGame<'_> {
             Phase::Running => {
                 if !in_world {
                     end = Some("abgebrochen");
+                } else if r.far_only {
+                    match sunrise_sim::save::handy_lod::sweep_progress() {
+                        Some(p) if p.finished => {
+                            sunrise_sim::save::handy_lod::sweep_clear();
+                            r.phase = Phase::Done(now);
+                            r.title = "Vorrendern fertig".into();
+                            r.detail = format!(
+                                "in {} Min., Fernsicht wird gespeichert",
+                                minutes(now.duration_since(r.began))
+                            );
+                            r.fraction = 1.0;
+                        }
+                        Some(p) => {
+                            let left = p.total.saturating_sub(p.done) as f32
+                                / p.per_second.max(0.1);
+                            r.detail = format!(
+                                "{} von {} Chunks, {:.0} Chunks/s, {} übrig",
+                                p.done,
+                                p.total,
+                                p.per_second,
+                                minutes(Duration::from_secs_f32(left.min(1e6)))
+                            );
+                            r.fraction = p.done as f32 / p.total.max(1) as f32;
+                        }
+                        None => end = Some("Fernsicht-Lauf fehlt"),
+                    }
                 } else if let Some((asked, answer)) = r.pending.take() {
                     match answer.try_recv() {
                         Ok((lines, _)) => {
@@ -388,6 +441,9 @@ impl crate::game::ClientGame<'_> {
             drop(guard);
             if let Some(r) = r {
                 log::warn!("Handy: Vorrendern beendet: {why}");
+                if r.far_only {
+                    sunrise_sim::save::handy_lod::sweep_cancel();
+                }
                 self.common.options.pregen = r.pregen_before;
                 // Out of the world it held, saved with what is done; the pause menu goes with it.
                 if in_world {

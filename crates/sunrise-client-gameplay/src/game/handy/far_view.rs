@@ -1,0 +1,193 @@
+//! Handy fork: far terrain's live inputs, set each frame from the Handy page's switches
+//! (`sunrise_level::handy`, sunrise-client's `handy_settings.rs`):
+//! - End Quality: High and Ultra plan the End's far terrain finer; Auto moves between Normal and
+//!   twice Ultra's distance to keep the GPU near `AUTO_TARGET_MS`, and steps down at once when the
+//!   phone warns of heat (Android's thermal status and headroom), so 60 fps hold after a long run.
+//!   It changes a step at a time and seldom: each change plans far terrain again;
+//! - Lookout: standing still a moment, or zooming, makes far terrain finer until the player moves;
+//! - Sharper where you look: the yaw, rounded, for the focus cone (`lod/handy.rs`);
+//! - Battery mode: 45 fps at most and far terrain a step coarser;
+//! - Distant haze: the fog's render distance band moved out to the far terrain's edge.
+//!
+//! The state is process-wide (one game per process), so the game's structs stay as Sunrise has
+//! them and a sync meets only the few lines that call in here.
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use sunrise_level::handy as h;
+
+/// How much of each frame's GPU time goes into the average (about a second at 60 fps).
+const GPU_WEIGHT: f32 = 0.03;
+/// Auto steps down when the average stays this far over the target this long.
+const OVER_MS: f32 = 2.0;
+const OVER_FOR: Duration = Duration::from_secs(3);
+/// Auto steps up when the average stays this far under the target this long.
+const UNDER_MS: f32 = 1.5;
+const UNDER_FOR: Duration = Duration::from_secs(20);
+/// At least this long between two steps of Auto.
+const STEP_GAP: Duration = Duration::from_secs(6);
+/// Android's thermal status from which Auto steps down (2: moderate), and the headroom (1.0 is
+/// throttling) from which it no longer steps up, and steps down.
+const HOT_STATUS: i32 = 2;
+const WARM_HEADROOM: f32 = 0.75;
+const HOT_HEADROOM: f32 = 0.9;
+/// Standing still this long is a lookout.
+const STILL_FOR: Duration = Duration::from_secs(2);
+/// Moving less than this a frame (blocks, degrees) is standing still.
+const STILL_MOVE: f64 = 0.02;
+const STILL_TURN: f32 = 0.5;
+/// High's and Ultra's extra detail, and the lookout's, in quarter steps (`handy::scaled`).
+const HIGH: u8 = 2;
+const ULTRA: u8 = 4;
+const LOOKOUT: u8 = 2;
+/// Battery mode: far terrain this many quarter steps coarser, and this frame cap.
+const BATTERY_COARSER: u8 = 2;
+const BATTERY_FPS: u32 = 45;
+/// The haze: from this share of far terrain's reach, thickest past its edge.
+const HAZE_START: f32 = 0.45;
+const HAZE_END: f32 = 1.5;
+
+struct State {
+    gpu: f32,
+    auto: u8,
+    over: Option<Instant>,
+    under: Option<Instant>,
+    stepped: Instant,
+    position: [f64; 3],
+    yaw: f32,
+    still_since: Option<Instant>,
+    /// The frame cap battery mode replaced, to give back when it is turned off.
+    battery_fps: Option<u32>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+impl crate::game::ClientGame<'_> {
+    /// Each frame, after it was drawn: `gpu_ms` its GPU time when known.
+    pub(in crate::game) fn handy_far_view_frame(&mut self, gpu_ms: Option<f32>) {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let s = guard.get_or_insert_with(|| State {
+            gpu: 0.0,
+            auto: 0,
+            over: None,
+            under: None,
+            stepped: now,
+            position: [0.0; 3],
+            yaw: 0.0,
+            still_since: None,
+            battery_fps: None,
+        });
+        let in_world = self.client.title.0.is_none() && self.common.player.is_some();
+        let end = in_world && self.end_skybox();
+        h::set(&h::IN_END, end);
+
+        if let Some(gpu) = gpu_ms.filter(|g| g.is_finite() && *g > 0.0) {
+            s.gpu = if s.gpu <= 0.0 {
+                gpu
+            } else {
+                s.gpu + (gpu - s.gpu) * GPU_WEIGHT
+            };
+            h::GPU_CENTI_MS.store(
+                (s.gpu * 100.0) as u32,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+
+        // Auto: one step at a time, seldom, and down at once when the phone gets hot.
+        let quality = h::get(&h::END_QUALITY);
+        if quality == 3 && end {
+            let system = self.system_sample();
+            let hot = system.thermal_status.is_some_and(|t| t >= HOT_STATUS)
+                || system.thermal_headroom.is_some_and(|t| t >= HOT_HEADROOM);
+            let warm = hot || system.thermal_headroom.is_some_and(|t| t >= WARM_HEADROOM);
+            let target = h::AUTO_TARGET_MS;
+            let over = s.gpu > target + OVER_MS;
+            let under = s.gpu > 0.0 && s.gpu < target - UNDER_MS && !warm;
+            s.over = if over { s.over.or(Some(now)) } else { None };
+            s.under = if under { s.under.or(Some(now)) } else { None };
+            let may_step = now.duration_since(s.stepped) >= STEP_GAP;
+            if may_step && s.auto > 0 && (hot || s.over.is_some_and(|t| now - t >= OVER_FOR)) {
+                s.auto -= 1;
+                s.stepped = now;
+                s.over = None;
+            } else if may_step && s.auto < h::AUTO_MAX && s.under.is_some_and(|t| now - t >= UNDER_FOR)
+            {
+                s.auto += 1;
+                s.stepped = now;
+                s.under = None;
+            }
+        }
+        h::put(&h::AUTO_STEP, s.auto);
+        let end_finer = match quality {
+            1 => HIGH,
+            2 => ULTRA,
+            3 => s.auto,
+            _ => 0,
+        };
+
+        // Lookout: still for a moment, or zooming.
+        let (position, yaw) = match &self.common.player {
+            Some(p) => (
+                [p.position.x, p.position.y, p.position.z],
+                self.common.yaw,
+            ),
+            None => (s.position, s.yaw),
+        };
+        let moved = (0..3).any(|i| (position[i] - s.position[i]).abs() > STILL_MOVE)
+            || (yaw - s.yaw).abs() > STILL_TURN;
+        s.position = position;
+        s.yaw = yaw;
+        if moved || !in_world {
+            s.still_since = None;
+        } else {
+            s.still_since.get_or_insert(now);
+        }
+        let still = s.still_since.is_some_and(|t| now - t >= STILL_FOR);
+        h::set(&h::STILL, still);
+        let zooming = crate::game::client_side::handy_zoom::zooming();
+        let lookout = if h::on(&h::LOOKOUT) && in_world && (still || zooming) {
+            LOOKOUT
+        } else {
+            0
+        };
+
+        // Battery mode: far terrain coarser, and its frame cap (given back when turned off).
+        let battery = h::on(&h::BATTERY);
+        let finer = if end { end_finer } else { 0 }.saturating_add(lookout);
+        h::put(&h::FINER, finer);
+        h::put(&h::COARSER, if battery { BATTERY_COARSER } else { 0 });
+        let fps = &mut self.client.settings.max_fps;
+        match (battery, s.battery_fps) {
+            (true, None) => {
+                s.battery_fps = Some(*fps);
+                *fps = (*fps).min(BATTERY_FPS);
+            }
+            (false, Some(before)) => {
+                if *fps == BATTERY_FPS.min(before) {
+                    *fps = before;
+                }
+                s.battery_fps = None;
+            }
+            _ => {}
+        }
+
+        // The focus cone's direction, rounded so a small turn plans nothing again.
+        let focus = if h::on(&h::FOCUS) && in_world {
+            let step = h::FOCUS_STEP as f32;
+            ((yaw / step).round() as i32 * h::FOCUS_STEP).rem_euclid(360)
+        } else {
+            h::NO_FOCUS
+        };
+        h::FOCUS_YAW.store(focus, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The fog's render distance band for the distant haze, `None` without it: from
+    /// `HAZE_START` of far terrain's reach to `HAZE_END` of it.
+    pub(in crate::game) fn handy_haze(&self) -> Option<(f32, f32)> {
+        if !h::on(&h::HAZE) || self.client.lod.0.is_none() {
+            return None;
+        }
+        let reach = self.lod_distance() as f32 * 16.0;
+        (reach > 0.0).then_some((reach * HAZE_START, reach * HAZE_END))
+    }
+}

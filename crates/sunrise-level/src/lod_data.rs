@@ -63,7 +63,9 @@ impl ZoomAim {
         if !magnification.is_finite() || !fov_degrees.is_finite() || fov_degrees <= 0.0 {
             return None;
         }
-        let boost = (magnification.round() as i64).clamp(1, i64::from(MAX_ZOOM_BOOST)) as i32;
+        // Handy fork: the Handy page may let the fork's zoom go further (handy.rs).
+        let cap = crate::handy::zoom_boost_cap(MAX_ZOOM_BOOST);
+        let boost = (magnification.round() as i64).clamp(1, i64::from(cap)) as i32;
         if boost < 2 {
             return None;
         }

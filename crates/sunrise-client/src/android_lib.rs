@@ -58,7 +58,13 @@ fn register_parts() {
         pages::register(&sunrise_reconnect::SECTION),
         hud::register(&sunrise_perf_overlay::LAYER),
     ];
-    for result in results.into_iter().chain(starling_platform::register()) {
+    // Handy fork: the Handy page (sunrise-client's handy_settings.rs).
+    let handy = sunrise_client::handy_settings::register();
+    for result in results
+        .into_iter()
+        .chain(starling_platform::register())
+        .chain(handy)
+    {
         if let Err(e) = result {
             log::warn!("Starling: an in-game part did not register: {e}");
         }

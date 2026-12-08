@@ -17,7 +17,17 @@
 //!
 //! A background thread builds the pages behind the save: a region's once it has stopped changing
 //! for a while (pregeneration's band or the autosave moved on), then the levels above it. Far tiles
-//! over new pages are sampled again (`take_changed`, read by the client's world update).
+//! over new pages are sampled again (`take_changed`, read by the client's world update), a few at
+//! a time (the Handy page's Gentle Refresh), so a burst of new pages doesn't stall a frame.
+//!
+//! Chunks the generator decorated for far terrain alone (never saved) count too: each one's
+//! column goes into a seed page of its region (`seed`), and a region's level-0 page takes the
+//! seed's cells where no chunk is saved. So detail generated once (the End's chorus and islands
+//! far out, `handy::END_SEED_DETAIL`) shows from every distance afterwards, and a sweep
+//! (Vorrendern's "nur Fernsicht", `sweep_start`) fills the pages without saving a chunk.
+//!
+//! The End's far cells wider than `handy::END_FINE_FROM` are the union of four samples
+//! (`end_union`), or small islands far out drop out of single samples and flicker.
 use super::*;
 use std::{
     collections::VecDeque,
@@ -28,6 +38,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+use sunrise_level::handy as h;
 use sunrise_level::lod_data::{Column, Span, Spans};
 
 /// Cells a page side: a level-0 page is one region file.
@@ -80,7 +91,23 @@ struct Pyramid {
     union_levels: u32,
     /// Region pages built and to build in the builder's current pass.
     progress: Mutex<Option<(usize, usize)>>,
+    /// Seed pages in memory, by region: decorated chunks never saved (`seed`).
+    seeds: Mutex<HashMap<(i32, i32), Seed>>,
 }
+
+/// A region's seed page: one column per chunk the generator decorated for far terrain alone.
+struct Seed {
+    cells: Vec<Option<Column>>,
+    /// Changed since it was last written.
+    dirty: bool,
+}
+
+/// Seed pages kept in memory once written.
+const CACHED_SEEDS: usize = 48;
+/// New far areas handed to far terrain per call at most, and calls at most this often, with
+/// Gentle Refresh.
+const GENTLE_CHANGES: usize = 6;
+const GENTLE_EVERY: Duration = Duration::from_millis(300);
 
 static PYRAMIDS: LazyLock<Mutex<HashMap<PathBuf, Arc<Pyramid>>>> = LazyLock::new(Default::default);
 /// The dimension far terrain sampled last: the client's.
@@ -98,17 +125,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Far areas whose pages changed since the last call, in the dimension sampled last:
 /// `(area, widths)` for `Lod::refresh`.
 pub fn take_changed() -> Vec<([i32; 4], (i32, i32))> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut changed = lock(&CHANGED);
     if changed.is_empty() {
         return Vec::new();
     }
     let active = lock(&ACTIVE).clone();
-    let out = changed
-        .iter()
-        .filter(|(root, ..)| Some(root) == active.as_ref())
-        .map(|&(_, area, widths)| (area, widths))
-        .collect();
-    changed.clear();
+    changed.retain(|(root, ..)| Some(root) == active.as_ref());
+    if !h::on(&h::GENTLE_REFRESH) {
+        return changed.drain(..).map(|(_, area, widths)| (area, widths)).collect();
+    }
+    // A few at a time, the same area once: each one samples and meshes its tiles again.
+    let mut last = lock(&LAST);
+    if last.is_some_and(|t| t.elapsed() < GENTLE_EVERY) {
+        return Vec::new();
+    }
+    *last = Some(Instant::now());
+    let mut out: Vec<([i32; 4], (i32, i32))> = Vec::new();
+    while out.len() < GENTLE_CHANGES && !changed.is_empty() {
+        let (_, area, widths) = changed.remove(0);
+        if !out.iter().any(|&(a, w)| a == area && w == widths) {
+            out.push((area, widths));
+        }
+    }
     out
 }
 
@@ -131,6 +170,9 @@ pub(super) fn apply<G>(
     columns: &mut [Column],
     approximate: bool,
 ) {
+    if !h::on(&h::FAR_SAVED) {
+        return;
+    }
     if stride <= 16 {
         let half = stride * side as i32 / 2;
         CENTER[0].store(x + half, AtomicOrdering::Relaxed);
@@ -174,6 +216,194 @@ pub(super) fn apply<G>(
 /// them in the chunks it summarizes itself, sunrise-client-render's `lod.rs`).
 pub(super) fn kept_too(name: &str) -> bool {
     matches!(name, "minecraft:snow" | "minecraft:powder_snow")
+}
+
+/// `SavedLodSampler::drain_details`: a chunk the generator decorated for far terrain alone (not
+/// saved) goes into its region's seed page.
+pub(super) fn seed<G>(generator: &Persistent<G>, key: (i32, i32), columns: &[Column; 256]) {
+    if h::on(&h::FAR_SAVED) {
+        pyramid(generator).seed(key, columns);
+    }
+}
+
+/// Whether `SavedLodSampler::grid` takes cells `stride` blocks wide in this dimension as the
+/// union of four samples (`end_union`): the End's wide ones, with the Handy page's switch.
+pub(super) fn end_fine<G>(generator: &Persistent<G>, stride: i32) -> bool {
+    stride > h::END_FINE_FROM
+        && h::on(&h::END_ISLANDS_FINE)
+        && generator.save.root.file_name().is_some_and(|name| name == "the_end")
+}
+
+/// `side` x `side` cells `stride` wide from (`x`, `z`), each the union of the four samples of
+/// its quarters: an island under any of them stays. Empty when sampling failed, as `grid`.
+pub(super) fn end_union(
+    inner: &mut dyn sunrise_level::chunk_streamer::LodSampler,
+    x: i32,
+    z: i32,
+    stride: i32,
+    side: usize,
+) -> Vec<Column> {
+    let fine_side = side * 2;
+    let fine = inner.grid(x, z, stride / 2, fine_side);
+    if fine.len() != fine_side * fine_side {
+        return fine;
+    }
+    let mut scratch: Box<[Column; 256]> = Box::new(std::array::from_fn(|_| Column::default()));
+    let mut out = Vec::with_capacity(side * side);
+    for cz in 0..side {
+        for cx in 0..side {
+            let at = |dx: usize, dz: usize| &fine[(cz * 2 + dz) * fine_side + cx * 2 + dx];
+            for (slot, (dx, dz)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                scratch[[0, 1, 16, 17][slot]] = at(dx, dz).clone();
+            }
+            out.push(Column::reduced(&scratch, 0, 0, 2));
+        }
+    }
+    out
+}
+
+/// Makes a far terrain sampler of its own for a dimension: decoration threads included.
+type Factory = Arc<dyn Fn() -> Box<dyn sunrise_level::chunk_streamer::LodSampler> + Send + Sync>;
+/// The dimension far terrain sampled last, and how to make a sampler for it (`offer`).
+static FACTORY: Mutex<Option<(PathBuf, Factory)>> = Mutex::new(None);
+
+/// `Persistent::lod_sampler`: far terrain starts in a dimension, so a sweep can run there.
+pub(super) fn offer<G: ChunkGenerator>(generator: &Arc<Persistent<G>>) {
+    let made = generator.clone();
+    let factory: Factory = Arc::new(move || ChunkGenerator::lod_sampler(made.clone()));
+    *lock(&FACTORY) = Some((generator.save.root.clone(), factory));
+}
+
+/// A sweep's progress: chunks done and in all, chunks a second, and whether it ended.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sweep {
+    pub done: usize,
+    pub total: usize,
+    pub per_second: f32,
+    pub finished: bool,
+}
+
+static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
+static SWEEP_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Chunks asked for at once: a sweep's step.
+const SWEEP_STEP: usize = 256;
+/// A step that brings nothing back this long is given up.
+const SWEEP_STALL: Duration = Duration::from_secs(120);
+
+/// The dimension's name far terrain shows now (its save folder), if it started.
+pub fn sweep_dimension() -> Option<String> {
+    lock(&FACTORY)
+        .as_ref()
+        .and_then(|(root, _)| root.file_name()?.to_str().map(str::to_owned))
+}
+
+/// Vorrendern's "nur Fernsicht": every chunk within `radius` blocks of 0, 0 in the dimension far
+/// terrain shows is decorated for far terrain, nearest first, with every decoration thread, and
+/// kept (the generator's far cache and the seed pages), never saved as a chunk. False when far
+/// terrain hasn't started there yet (LOD Distance off) or a sweep runs.
+pub fn sweep_start(radius: u32) -> bool {
+    let Some((_, factory)) = lock(&FACTORY).clone() else {
+        return false;
+    };
+    let mut sweep = lock(&SWEEP);
+    if sweep.is_some_and(|s| !s.finished) {
+        return false;
+    }
+    let r = (radius as i32 / 16).max(1);
+    let mut chunks: Vec<(i32, i32)> = (-r..=r)
+        .flat_map(|z| (-r..=r).map(move |x| (x, z)))
+        .filter(|&(x, z)| i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z) <= i64::from(r) * i64::from(r))
+        .collect();
+    // Nearest first, a decoration batch (8 x 8 chunks) together.
+    chunks.sort_by_key(|&(x, z)| {
+        let (bx, bz) = (x.div_euclid(8), z.div_euclid(8));
+        (i64::from(bx) * i64::from(bx) + i64::from(bz) * i64::from(bz), bx, bz, z, x)
+    });
+    *sweep = Some(Sweep {
+        total: chunks.len(),
+        ..Sweep::default()
+    });
+    drop(sweep);
+    SWEEP_CANCEL.store(false, AtomicOrdering::Relaxed);
+    h::set(&h::SWEEP, true);
+    let spawned = std::thread::Builder::new()
+        .name("handy-sweep".into())
+        .spawn(move || {
+            run_sweep(factory, chunks);
+            h::set(&h::SWEEP, false);
+            if let Some(s) = lock(&SWEEP).as_mut() {
+                s.finished = true;
+            }
+        });
+    if spawned.is_err() {
+        h::set(&h::SWEEP, false);
+        *lock(&SWEEP) = None;
+        return false;
+    }
+    true
+}
+
+fn run_sweep(factory: Factory, chunks: Vec<(i32, i32)>) {
+    let mut sampler = factory();
+    let began = Instant::now();
+    let mut done = 0;
+    for step in chunks.chunks(SWEEP_STEP) {
+        let mut missing: std::collections::HashSet<(i32, i32)> = step.iter().copied().collect();
+        let center = [step[0].0 * 16 + 8, step[0].1 * 16 + 8];
+        let mut heard = Instant::now();
+        let mut asked: Option<Instant> = None;
+        while !missing.is_empty() {
+            if SWEEP_CANCEL.load(AtomicOrdering::Relaxed) {
+                return;
+            }
+            // The decoration threads take what the last request wanted: ask again now and then.
+            if asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                let wanted: Vec<_> = missing.iter().copied().collect();
+                sampler.request_detail(&wanted, center);
+                asked = Some(Instant::now());
+            }
+            let details = sampler.drain_details();
+            if !details.is_empty() {
+                heard = Instant::now();
+            }
+            for (key, _) in details {
+                if missing.remove(&key) {
+                    done += 1;
+                }
+            }
+            if heard.elapsed() > SWEEP_STALL {
+                log::warn!("Handy: Fernsicht-Lauf: {} Chunks kamen nicht", missing.len());
+                done += missing.len();
+                break;
+            }
+            if let Some(s) = lock(&SWEEP).as_mut() {
+                s.done = done;
+                s.per_second = done as f32 / began.elapsed().as_secs_f32().max(0.1);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if let Some(s) = lock(&SWEEP).as_mut() {
+        s.done = s.total;
+    }
+}
+
+/// The sweep's progress, `None` when none ran.
+pub fn sweep_progress() -> Option<Sweep> {
+    *lock(&SWEEP)
+}
+
+/// Stops the sweep; what is done stays.
+pub fn sweep_cancel() {
+    SWEEP_CANCEL.store(true, AtomicOrdering::Relaxed);
+}
+
+/// Forgets a finished sweep's progress.
+pub fn sweep_clear() {
+    let mut sweep = lock(&SWEEP);
+    if sweep.is_some_and(|s| s.finished) {
+        *sweep = None;
+    }
 }
 
 /// Cells narrower than a chunk, from saved chunks as upstream reads them at Full far detail.
@@ -235,6 +465,7 @@ fn pyramid<G>(generator: &Persistent<G>) -> Arc<Pyramid> {
         },
         cache: Mutex::default(),
         progress: Mutex::new(None),
+        seeds: Mutex::default(),
     });
     all.insert(root.clone(), pyramid.clone());
     let builder = Builder {
@@ -289,10 +520,7 @@ impl Pyramid {
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|()| {
                 let temporary = path.with_extension("tmp");
-                let mut file = fs::File::create(&temporary)?;
-                file.write_all(&encode(&cells, key.0, self.key))?;
-                drop(file);
-                fs::rename(&temporary, &path)
+                write_whole(&temporary, &path, &encode(&cells, key.0, self.key))
             });
         if let Err(e) = written {
             log::warn!("Handy: Fernsicht-Seite {} schreiben: {e}", path.display());
@@ -318,6 +546,125 @@ impl Pyramid {
     }
 }
 
+impl Pyramid {
+    fn seed_path(&self, (rx, rz): (i32, i32)) -> PathBuf {
+        self.dir.join("seed").join(format!("{rx}.{rz}.bin"))
+    }
+    /// A chunk decorated for far terrain alone: its column into its region's seed page.
+    fn seed(&self, (x, z): (i32, i32), columns: &[Column; 256]) {
+        let region = (x.div_euclid(PAGE), z.div_euclid(PAGE));
+        let mut seeds = lock(&self.seeds);
+        let seed = seeds.entry(region).or_insert_with(|| Seed {
+            cells: fs::read(self.seed_path(region))
+                .ok()
+                .and_then(|bytes| decode(&bytes, 0, self.key))
+                .map_or_else(|| vec![None; CELLS], |page| page.cells),
+            dirty: false,
+        });
+        seed.cells[(z.rem_euclid(PAGE) * PAGE + x.rem_euclid(PAGE)) as usize] =
+            Some(Column::reduced(columns, 0, 0, 16));
+        seed.dirty = true;
+    }
+    /// Writes the seed pages changed since; the clean ones beyond `CACHED_SEEDS` leave memory.
+    fn flush_seeds(&self) {
+        let dirty: Vec<((i32, i32), Vec<u8>)> = {
+            let mut seeds = lock(&self.seeds);
+            let out = seeds
+                .iter_mut()
+                .filter(|(_, seed)| seed.dirty)
+                .map(|(&region, seed)| {
+                    seed.dirty = false;
+                    (region, encode(&seed.cells, 0, self.key))
+                })
+                .collect();
+            if seeds.len() > CACHED_SEEDS {
+                let clean: Vec<_> = seeds
+                    .iter()
+                    .filter(|(_, seed)| !seed.dirty)
+                    .map(|(&region, _)| region)
+                    .collect();
+                for region in clean.into_iter().take(seeds.len() - CACHED_SEEDS) {
+                    seeds.remove(&region);
+                }
+            }
+            out
+        };
+        for (region, bytes) in dirty {
+            let path = self.seed_path(region);
+            let written = path
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| write_whole(&path.with_extension("tmp"), &path, &bytes));
+            if let Err(e) = written {
+                log::warn!("Handy: Fernsicht-Samen {} schreiben: {e}", path.display());
+            }
+        }
+    }
+    /// A region's seed cells: from memory, else from its file.
+    fn seed_cells(&self, region: (i32, i32)) -> Option<Vec<Option<Column>>> {
+        if let Some(seed) = lock(&self.seeds).get(&region) {
+            return Some(seed.cells.clone());
+        }
+        fs::read(self.seed_path(region))
+            .ok()
+            .and_then(|bytes| decode(&bytes, 0, self.key))
+            .map(|page| page.cells)
+    }
+    /// Forgets every page, in memory and on disk: they are built again from the save.
+    fn clear(&self) {
+        lock(&self.cache).pages.clear();
+        lock(&self.cache).order.clear();
+        lock(&self.seeds).clear();
+        if let Err(e) = fs::remove_dir_all(&self.dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("Handy: Fernsicht-Speicher löschen: {e}");
+        }
+        let mut changed = lock(&CHANGED);
+        changed.push((
+            self.root.clone(),
+            [-30_000_000, -30_000_000, 30_000_000, 30_000_000],
+            (16, 16 << LEVELS),
+        ));
+    }
+    /// The bytes of the dimension's pages on disk.
+    fn size(&self) -> u64 {
+        fn walk(dir: &Path) -> u64 {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return 0;
+            };
+            entries
+                .flatten()
+                .map(|entry| match entry.metadata() {
+                    Ok(m) if m.is_dir() => walk(&entry.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
+                .sum()
+        }
+        walk(&self.dir)
+    }
+    fn is_active(&self) -> bool {
+        lock(&ACTIVE).as_ref() == Some(&self.root)
+    }
+}
+
+/// Writes `bytes` to `path` whole: a temporary file beside it, synced, then renamed over it, so a
+/// crash or an empty battery leaves the old page or none, never half of one.
+fn write_whole(temporary: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let result = (|| {
+        let mut file = fs::File::create(temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
 struct Builder {
     pyramid: Arc<Pyramid>,
     /// The level's save: the builder stops once the world is closed.
@@ -335,6 +682,13 @@ impl Builder {
                 if self.save.strong_count() == 0 {
                     break;
                 }
+                // The Handy page asked to delete the pages of the dimension far terrain shows.
+                if self.pyramid.is_active() && h::FAR_STORE_DELETE.swap(false, AtomicOrdering::Relaxed)
+                {
+                    self.pyramid.clear();
+                    h::FAR_STORE_BYTES.store(0, AtomicOrdering::Relaxed);
+                    break;
+                }
                 std::thread::sleep(Duration::from_secs(1));
             }
             if self.save.strong_count() == 0 {
@@ -342,6 +696,8 @@ impl Builder {
             }
         }
         *lock(&self.pyramid.progress) = None;
+        // Seeds not written yet: the next session builds their pages.
+        self.pyramid.flush_seeds();
         let mut all = lock(&PYRAMIDS);
         if all
             .get(&self.pyramid.root)
@@ -352,6 +708,7 @@ impl Builder {
     }
     /// Builds every stale page once; false once the world is closed.
     fn pass(&mut self) -> bool {
+        self.pyramid.flush_seeds();
         let now = SystemTime::now();
         let mut stale: Vec<(i32, i32)> = regions(&self.pyramid.root.join("region"))
             .into_iter()
@@ -361,6 +718,15 @@ impl Builder {
             })
             .map(|(rx, rz, _)| (rx, rz))
             .collect();
+        // Regions whose seed page is newer than their page.
+        for (rx, rz, changed) in pages(&self.pyramid.dir.join("seed")) {
+            if !stale.contains(&(rx, rz))
+                && now.duration_since(changed).is_ok_and(|age| age >= SETTLE)
+                && modified(&self.pyramid.path((0, rx, rz))).is_none_or(|page| page < changed)
+            {
+                stale.push((rx, rz));
+            }
+        }
         let center = [
             CENTER[0].load(AtomicOrdering::Relaxed) >> 9,
             CENTER[1].load(AtomicOrdering::Relaxed) >> 9,
@@ -383,6 +749,9 @@ impl Builder {
         }
         self.levels();
         *lock(&self.pyramid.progress) = None;
+        if self.pyramid.is_active() {
+            h::FAR_STORE_BYTES.store(self.pyramid.size(), AtomicOrdering::Relaxed);
+        }
         self.save.strong_count() > 0
     }
     /// A region's level-0 page: each saved chunk's footprint as one column.
@@ -394,6 +763,14 @@ impl Builder {
                     Some(Column::reduced(&columns, 0, 0, 16));
             }
             self.share_cores();
+        }
+        // Chunks never saved but decorated for far terrain: where no saved one is.
+        if let Some(seed) = self.pyramid.seed_cells((rx, rz)) {
+            for (cell, seeded) in cells.iter_mut().zip(seed) {
+                if cell.is_none() {
+                    *cell = seeded;
+                }
+            }
         }
         cells
     }

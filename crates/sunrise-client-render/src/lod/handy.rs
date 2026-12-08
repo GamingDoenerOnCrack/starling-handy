@@ -34,6 +34,32 @@ pub(super) fn coarseness_at(coarseness: u8, distance: i64, detail: i32) -> u8 {
     coarseness.saturating_sub(finer)
 }
 
+/// The distance where `key` splits, `threshold` Sunrise's (with the zoom's boost), with the
+/// fork's extra detail (`sunrise_level::handy`): the End's quality, Auto, the lookout and battery
+/// mode over the whole view, and the focus cone where the camera looks. Nothing of it unless one
+/// is on: `handy::plan_key` is then (0, 0, NO_FOCUS) and the plan is Sunrise's.
+pub(super) fn threshold(threshold: i64, key: super::TileKey, camera: [i32; 2]) -> i64 {
+    use sunrise_level::handy as h;
+    let (finer, coarser, yaw) = h::plan_key();
+    let mut finer = finer;
+    if yaw != h::NO_FOCUS {
+        let [ox, _, oz] = key.origin();
+        let half = f64::from(key.size()) / 2.0;
+        let dx = f64::from(ox) + half - f64::from(camera[0]);
+        let dz = f64::from(oz) + half - f64::from(camera[1]);
+        if h::in_focus(yaw, dx, dz, half * std::f64::consts::SQRT_2) {
+            finer = finer.saturating_add(h::FOCUS_FINER);
+        }
+    }
+    h::scaled(threshold, finer, coarser)
+}
+
+/// The coarsest tile level whose chunks are generated in full: Sunrise's `default`, deeper in the
+/// End when the Handy page asks for it (`sunrise_level::handy::detail_level`).
+pub(super) fn detail_level(default: u8) -> u8 {
+    sunrise_level::handy::detail_level(default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::coarseness_at;

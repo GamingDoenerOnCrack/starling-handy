@@ -439,7 +439,8 @@ impl Plan {
             Some(aim) if aim.covers(key, camera) => i64::from(aim.boost()),
             _ => 1,
         };
-        let threshold = split * boost;
+        // Handy fork: the End's quality, Auto, lookout, battery mode and the focus cone (lod/handy.rs).
+        let threshold = handy::threshold(split * boost, key, camera);
         // The 8 to 10 band above (scaled with it) is wide already. The ring of full detail
         // around the camera has none: a tile split last plan stays split
         // until it is 5% past it, or it flickered between two levels as the
@@ -864,7 +865,8 @@ pub struct Lod {
     context: Option<Arc<WorkerContext>>,
     /// A finished mesh job may have changed the selection of its ancestors.
     reselect: bool,
-    area: Option<([i32; 2], i32, u32, i32, u8, Option<ZoomAim>)>,
+    // Handy fork: and the fork's own plan inputs (`sunrise_level::handy::plan_key`).
+    area: Option<([i32; 2], i32, u32, i32, u8, Option<ZoomAim>, (u8, u8, i32))>,
     plan: Plan,
     /// How much coarser than Full far detail is (`set_far_coarseness`).
     far_coarseness: u8,
@@ -1373,7 +1375,8 @@ impl Lod {
     }
     /// An active tile whose columns take generated chunks' detail.
     fn wants_detail(&self, key: &TileKey) -> bool {
-        key.level <= DETAIL_LEVEL
+        // Handy fork: deeper in the End when the Handy page asks for it (lod/handy.rs).
+        key.level <= handy::detail_level(DETAIL_LEVEL)
             && !self.plan.split.contains(key)
             && !(key.level == 0 && self.covered.contains(&(key.x, key.z)))
     }
@@ -2096,6 +2099,8 @@ impl Lod {
             elevation,
             self.far_coarseness,
             aim,
+            // Handy fork: the fork's own plan inputs (lod/handy.rs).
+            sunrise_level::handy::plan_key(),
         );
         if self.area != Some(area) {
             crate::spans::time("lod_plan", || {

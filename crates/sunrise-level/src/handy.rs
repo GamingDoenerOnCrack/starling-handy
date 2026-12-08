@@ -1,0 +1,193 @@
+//! Handy fork: the fork's own switches, and the values its parts hand each other while the game
+//! runs. Plain atomics, so every crate that draws or generates far terrain reads them without a
+//! lock and without knowing who set them:
+//! - the switches are the Handy page's (sunrise-client's `handy_settings.rs`, kept in
+//!   `sunrise-handy.txt`);
+//! - the live values are set each frame by the game (sunrise-client-gameplay's
+//!   `game/handy/far_view.rs`) and read by far terrain (sunrise-client-render's `lod/handy.rs`),
+//!   the generator's far decoration (sunrise-sim's `vanillagen/lod.rs`) and the far terrain
+//!   pages (sunrise-sim's `save/handy_lod.rs`).
+//!
+//! Defaults keep the game as it was before each switch existed, but for the fixes that cost
+//! nothing on the GPU (`END_ISLANDS_FINE`, `GENTLE_REFRESH`).
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+const R: Ordering = Ordering::Relaxed;
+
+// ---- The Handy page's switches ----
+
+/// How far the End's far terrain reaches, as a multiple of the LOD Distance slider: 4 or 8, or 0
+/// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 16,384 blocks).
+pub static END_REACH: AtomicU8 = AtomicU8::new(4);
+/// The End's far terrain detail: 0 Normal, 1 High, 2 Ultra, 3 Auto (held near `AUTO_TARGET_MS`).
+pub static END_QUALITY: AtomicU8 = AtomicU8::new(0);
+/// Far terrain one step finer where the camera looks (a wide cone), as before behind it.
+pub static FOCUS: AtomicBool = AtomicBool::new(false);
+/// Standing still a moment (or zooming) makes far terrain finer, until the player moves again.
+pub static LOOKOUT: AtomicBool = AtomicBool::new(false);
+/// How much finer a zoom may make far terrain where it looks (`lod_data::ZoomAim`): 3 is
+/// Sunrise's own cap (`MAX_ZOOM_BOOST`), up to 5.
+pub static ZOOM_BOOST: AtomicU8 = AtomicU8::new(3);
+/// Far terrain from the world's saved chunks at every distance (sunrise-sim's `handy_lod.rs`).
+pub static FAR_SAVED: AtomicBool = AtomicBool::new(true);
+/// In the End, far terrain's chunks are generated in full (chorus, small islands, End cities)
+/// farther out than Sunrise does it, and kept for the next time (`END_DETAIL_LEVEL`).
+pub static END_SEED_DETAIL: AtomicBool = AtomicBool::new(false);
+/// In the End, a far cell wider than `END_FINE_FROM` blocks is the union of four samples, not
+/// one: small islands far away no longer drop out or flicker as the view moves.
+pub static END_ISLANDS_FINE: AtomicBool = AtomicBool::new(true);
+/// A light haze over the farthest far terrain while Sunrise's own fog is off: depth, and no hard
+/// edge where far terrain ends.
+pub static HAZE: AtomicBool = AtomicBool::new(false);
+/// Battery mode: 45 frames a second at most, and far terrain a step coarser.
+pub static BATTERY: AtomicBool = AtomicBool::new(false);
+/// More far decoration threads while the player stands still (`decoration_threads`).
+pub static DECORATION_BOOST: AtomicBool = AtomicBool::new(false);
+/// New far terrain pages reach far terrain a few at a time, not all in one frame.
+pub static GENTLE_REFRESH: AtomicBool = AtomicBool::new(true);
+
+// ---- Live values, set by the game each frame ----
+
+/// The camera is in the End.
+pub static IN_END: AtomicBool = AtomicBool::new(false);
+/// Extra far terrain detail over the whole view, in quarter steps (each step a fourth of a
+/// doubling of the distance where a tile splits): quality, Auto, lookout, battery together.
+pub static FINER: AtomicU8 = AtomicU8::new(0);
+/// Fewer far terrain detail in quarter steps (battery mode).
+pub static COARSER: AtomicU8 = AtomicU8::new(0);
+/// The view's yaw rounded to `FOCUS_STEP` degrees, `NO_FOCUS` when `FOCUS` is off.
+pub static FOCUS_YAW: AtomicI32 = AtomicI32::new(NO_FOCUS);
+pub const NO_FOCUS: i32 = i32::MIN;
+/// The player stands still (for `DECORATION_BOOST`).
+pub static STILL: AtomicBool = AtomicBool::new(false);
+/// A far view sweep runs (Vorrendern's "nur Fernsicht"): far decoration takes every thread it has.
+pub static SWEEP: AtomicBool = AtomicBool::new(false);
+
+// ---- Status, for the Handy page ----
+
+/// Auto's current step (0..=`AUTO_MAX`), shown on the page.
+pub static AUTO_STEP: AtomicU8 = AtomicU8::new(0);
+/// The far terrain pages of the dimension sampled last, in bytes; `u64::MAX` unknown.
+pub static FAR_STORE_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The page asked to delete those pages; the pages' builder does it and clears the flag.
+pub static FAR_STORE_DELETE: AtomicBool = AtomicBool::new(false);
+/// The last frames' GPU time, in hundredths of a millisecond (shown on the page).
+pub static GPU_CENTI_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Auto aims for this GPU time a frame: 60 frames a second leave 16.7 ms, the rest is headroom.
+pub const AUTO_TARGET_MS: f32 = 12.0;
+/// Auto's steps go from 0 (Normal) up to this one (twice Ultra's distance).
+pub const AUTO_MAX: u8 = 8;
+/// Degrees the focus yaw is rounded to: turning a little does not plan far terrain again.
+pub const FOCUS_STEP: i32 = 30;
+/// Half the focus cone, in degrees: more than the screen's, so a turn finds it ready.
+pub const FOCUS_HALF_ANGLE: f64 = 70.0;
+/// The focus cone's extra detail, in quarter steps (a whole step: twice the distance).
+pub const FOCUS_FINER: u8 = 4;
+/// In the End with `END_SEED_DETAIL`, tiles up to this level have their chunks generated in full:
+/// cells up to 16 blocks, out to about 8,000 blocks at Full far detail (Sunrise: level 2).
+pub const END_DETAIL_LEVEL: u8 = 4;
+/// End cells wider than this many blocks take four samples (`END_ISLANDS_FINE`).
+pub const END_FINE_FROM: i32 = 32;
+
+pub fn on(flag: &AtomicBool) -> bool {
+    flag.load(R)
+}
+pub fn set(flag: &AtomicBool, value: bool) {
+    flag.store(value, R);
+}
+pub fn get(value: &AtomicU8) -> u8 {
+    value.load(R)
+}
+pub fn put(value: &AtomicU8, to: u8) {
+    value.store(to, R);
+}
+
+/// What far terrain's plan depends on beyond Sunrise's own inputs: a change plans it again.
+pub fn plan_key() -> (u8, u8, i32) {
+    (FINER.load(R), COARSER.load(R), FOCUS_YAW.load(R))
+}
+
+/// The distance where a tile splits, `split`, with the fork's extra detail: `finer` quarter steps
+/// finer (a whole step doubles it), `coarser` quarter steps coarser.
+pub fn scaled(split: i64, finer: u8, coarser: u8) -> i64 {
+    let steps = i32::from(finer) - i32::from(coarser);
+    if steps == 0 {
+        return split;
+    }
+    let factor = 2f64.powf(f64::from(steps) / 4.0);
+    (split as f64 * factor).round() as i64
+}
+
+/// Whether a tile whose centre lies `dx`, `dz` blocks from the camera, `radius` blocks across,
+/// is in the focus cone around `yaw` (degrees, vanilla's: 0 looks toward +z).
+pub fn in_focus(yaw: i32, dx: f64, dz: f64, radius: f64) -> bool {
+    let distance = (dx * dx + dz * dz).sqrt();
+    if distance <= radius {
+        return true;
+    }
+    let radians = f64::from(yaw).to_radians();
+    let dir = [-radians.sin(), radians.cos()];
+    let cos = (dx * dir[0] + dz * dir[1]) / distance;
+    // The tile's own angular size widens the cone, so one on its edge counts in.
+    let widen = (radius / distance).min(1.0).asin();
+    let half = FOCUS_HALF_ANGLE.to_radians() + widen;
+    cos >= half.min(std::f64::consts::PI).cos()
+}
+
+/// How much finer a zoom may make far terrain (`ZoomAim`), `cap` Sunrise's own.
+pub fn zoom_boost_cap(cap: i32) -> i32 {
+    i32::from(ZOOM_BOOST.load(R)).clamp(cap, 5)
+}
+
+/// The coarsest far tile level whose chunks are generated in full, Sunrise's `default` but in the
+/// End with `END_SEED_DETAIL`.
+pub fn detail_level(default: u8) -> u8 {
+    if IN_END.load(R) && END_SEED_DETAIL.load(R) {
+        default.max(END_DETAIL_LEVEL)
+    } else {
+        default
+    }
+}
+
+/// Far decoration threads that may work now, of `threads` started, `default` Sunrise's count: all
+/// of them during a sweep, half the cores while standing still with `DECORATION_BOOST`.
+pub fn decoration_active(default: usize, threads: usize) -> usize {
+    let active = if SWEEP.load(R) {
+        threads
+    } else if DECORATION_BOOST.load(R) && STILL.load(R) {
+        default.max(threads / 2)
+    } else {
+        default
+    };
+    active.min(threads)
+}
+
+/// Far decoration threads to start, `default` Sunrise's count for `cores`: enough for a sweep.
+pub fn decoration_threads(default: usize, cores: usize) -> usize {
+    default.max(cores.saturating_sub(1)).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_step_doubles_the_split_distance() {
+        assert_eq!(scaled(100, 0, 0), 100);
+        assert_eq!(scaled(100, 4, 0), 200);
+        assert_eq!(scaled(100, 0, 4), 50);
+        assert_eq!(scaled(100, 2, 0), 141);
+    }
+
+    #[test]
+    fn the_focus_cone_is_where_the_camera_looks() {
+        // Yaw 0 looks toward +z.
+        assert!(in_focus(0, 0.0, 1000.0, 16.0));
+        assert!(!in_focus(0, 0.0, -1000.0, 16.0));
+        assert!(in_focus(90, -1000.0, 0.0, 16.0));
+        assert!(!in_focus(90, 1000.0, 0.0, 16.0));
+        // Beside the camera a tile is always in.
+        assert!(in_focus(0, 0.0, -10.0, 16.0));
+    }
+}

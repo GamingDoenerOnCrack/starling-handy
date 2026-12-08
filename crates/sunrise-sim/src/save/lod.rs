@@ -96,6 +96,8 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
             // Their saved builds must take precedence too.
             let columns = self.saved_columns(key).unwrap_or_else(|| {
                 self.generated.put(key.0, key.1, &generated);
+                // Handy fork: into far terrain's seed pages too (save/handy_lod.rs).
+                super::handy_lod::seed(&self.generator, key, &generated);
                 generated
             });
             details.push((key, columns));
@@ -110,8 +112,16 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
         side: usize,
     ) -> Vec<sunrise_level::lod_data::Column> {
         let approximate = self.approximate;
-        let baked = (self.bake.as_ref()).and_then(|b| b.grid(approximate, [x, z], stride, side));
+        // Handy fork: in the End, wide cells as the union of four samples, never baked
+        // (save/handy_lod.rs).
+        let end_fine = super::handy_lod::end_fine(&self.generator, stride);
+        let baked = (self.bake.as_ref())
+            .filter(|_| !end_fine)
+            .and_then(|b| b.grid(approximate, [x, z], stride, side));
         let mut columns = baked.unwrap_or_else(|| {
+            if end_fine {
+                return super::handy_lod::end_union(&mut *self.inner, x, z, stride, side);
+            }
             let columns = self.inner.grid(x, z, stride, side);
             if let Some(bake) = &self.bake {
                 bake.put_grid(approximate, [x, z], stride, side, &columns);
@@ -452,6 +462,8 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.biomes.list.len(),
         )
         .map(Arc::new);
+        // Handy fork: a sweep (Vorrendern's "nur Fernsicht") may run here now (save/handy_lod.rs).
+        super::handy_lod::offer(&self);
         Box::new(SavedLodSampler {
             generator: self,
             inner,

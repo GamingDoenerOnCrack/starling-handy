@@ -1269,6 +1269,10 @@ pub(in crate::game) mod handy_zoom;
 #[cfg(feature = "client")]
 #[path = "handy/end_view.rs"]
 pub(in crate::game) mod handy_end_view;
+// Handy fork: far terrain's live inputs (game/handy/far_view.rs).
+#[cfg(feature = "client")]
+#[path = "handy/far_view.rs"]
+pub(in crate::game) mod handy_far_view;
 
 #[cfg(feature = "client")]
 /// Actual parent screen pushed by child-screen navigation (`mod_screen_open_child`,
