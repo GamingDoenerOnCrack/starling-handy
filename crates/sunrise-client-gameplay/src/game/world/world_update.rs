@@ -41,6 +41,10 @@ impl crate::game::ClientGame<'_> {
                 }
                 lod.observe(chunk, self.common.res.facts());
             }
+            // Handy fork: far terrain pages built from the save since (sunrise-sim save/handy_lod.rs).
+            for (area, widths) in sunrise_sim::save::handy_lod::take_changed() {
+                lod.refresh(area, widths);
+            }
         }
         self.observe_light_edits();
         self.ask_edited_light_emission();

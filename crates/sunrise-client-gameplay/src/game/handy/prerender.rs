@@ -4,7 +4,8 @@
 //! saves and closes once all three are done. Meanwhile a loading screen of its own stands in for
 //! the world (`handy_prerender_hud`): the world is never drawn, so the GPU rests and the phone's
 //! cores go to the generation. Back (the pause menu) stops the run. Far terrain (LOD Distance) is
-//! raised to the area afterwards, so what was generated also shows from afar.
+//! raised to the area afterwards, so what was generated also shows from afar, and the run waits
+//! while the far terrain's pages of it are built (sunrise-sim's `save/handy_lod.rs`).
 //!
 //! The run is process-wide state of its own (one game per process), so the game's structs stay as
 //! Sunrise has them and a sync meets only the few lines that call in here.
@@ -23,6 +24,8 @@ const ASK_EVERY: Duration = Duration::from_secs(1);
 const OPEN_LIMIT: Duration = Duration::from_secs(180);
 /// The finished screen shows this long before the world closes.
 const DONE_SHOWN: Duration = Duration::from_secs(3);
+/// The longest the finished run waits for the far terrain's pages (Back closes it sooner).
+const BUILD_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// The farthest LOD Distance the run sets on its own (chunks): beyond it a phone's GPU suffers.
 const LOD_LIMIT: u32 = 128;
 
@@ -63,6 +66,8 @@ struct Run {
     pregen_before: bool,
     pending: Option<(Asked, Receiver<Answer>)>,
     last_ask: Instant,
+    /// Since when the finished run waits for the far terrain's pages.
+    building: Option<Instant>,
     /// The loading screen: its heading, the line under the bar, and the bar.
     title: String,
     detail: String,
@@ -167,6 +172,7 @@ impl crate::game::ClientGame<'_> {
             pregen_before,
             pending: None,
             last_ask: now,
+            building: None,
             title: "Vorrendern".into(),
             detail: "Welt wird geöffnet …".into(),
             fraction: 0.0,
@@ -340,15 +346,30 @@ impl crate::game::ClientGame<'_> {
                 }
             }
             Phase::Done(since) => {
+                // The far terrain's pages of what was generated are built meanwhile; Back closes
+                // the world without waiting (the rest is built the next time it is played).
+                let hurry = self.client.screen == Screen::Paused || self.pause;
+                let waited = *r.building.get_or_insert(now);
+                let building = sunrise_sim::save::handy_lod::progress()
+                    .filter(|_| !hurry && now.duration_since(waited) < BUILD_LIMIT);
                 if !in_world {
                     r.phase = Phase::Closing;
-                } else if now.duration_since(since) >= DONE_SHOWN {
+                } else if let Some((done, total)) = building {
+                    r.phase = Phase::Done(now);
+                    r.title = "Fernsicht wird gebaut".into();
+                    r.detail = format!("Region {} von {total}", (done + 1).min(total));
+                    r.fraction = done as f32 / total.max(1) as f32;
+                } else if hurry || now.duration_since(since) >= DONE_SHOWN {
                     r.phase = Phase::Closing;
                     drop(guard);
                     if let Err(e) = self.close_world() {
                         log::warn!("Handy: Vorrendern: Welt schließen: {e}");
                     }
                     return;
+                } else if r.title != "Vorrendern fertig" {
+                    r.title = "Vorrendern fertig".into();
+                    r.detail = "Fernsicht gebaut, Welt wird gespeichert".into();
+                    r.fraction = 1.0;
                 }
             }
             Phase::Closing => {

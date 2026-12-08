@@ -618,6 +618,8 @@ mod tickets;
 use tickets::*;
 mod lod;
 pub use lod::*;
+// Handy fork: far terrain from saved chunks at every distance (save/handy_lod.rs).
+pub mod handy_lod;
 
 mod level_dat;
 pub use level_dat::*;

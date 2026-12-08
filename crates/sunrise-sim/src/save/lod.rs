@@ -145,6 +145,16 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
                 }
             }
         }
+        // Handy fork: saved chunks in the coarser cells too (save/handy_lod.rs).
+        super::handy_lod::apply(
+            &self.generator,
+            x,
+            z,
+            stride,
+            side,
+            &mut columns,
+            approximate,
+        );
         columns
     }
     fn sample(&mut self, x: i32, z: i32) -> Option<crate::columns::Surface> {
@@ -315,7 +325,15 @@ pub(super) fn decode_lod_surfaces(
                             Some(water) if !fluid && !solid && properties.has_fluid() => {
                                 (water, true, true)
                             }
-                            _ => (state, fluid, fluid || solid || chorus),
+                            // Handy fork: snow layers too (save/handy_lod.rs).
+                            _ => (
+                                state,
+                                fluid,
+                                fluid
+                                    || solid
+                                    || chorus
+                                    || super::handy_lod::kept_too(descriptor.name.as_str()),
+                            ),
                         }
                     }))
                 })
