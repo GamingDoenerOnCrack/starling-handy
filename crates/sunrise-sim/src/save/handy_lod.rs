@@ -11,7 +11,9 @@
 //!   as upstream reduces a chunk-wide cell), one page per region file;
 //! - level k: cells of 2^k chunks, each the upper median of its four children by height: a
 //!   cell keeps what at least half of it holds (a forest's canopy, a mountain, an island), and a
-//!   lone tree or spike doesn't raise a whole kilometre-wide cell. 32x32 cells a page.
+//!   lone tree or spike doesn't raise a whole kilometre-wide cell. 32x32 cells a page. In the
+//!   End, whose islands float in the void, cells up to 64 blocks hold every island under them
+//!   (`Column::reduced` again), or the small ones vanish a few hundred blocks out.
 //!
 //! A background thread builds the pages behind the save: a region's once it has stopped changing
 //! for a while (pregeneration's band or the autosave moved on), then the levels above it. Far tiles
@@ -47,8 +49,11 @@ const WORK: Duration = Duration::from_millis(120);
 const REST: Duration = Duration::from_millis(60);
 /// Changes kept for the client at most.
 const MAX_CHANGED: usize = 4096;
+/// In the End, levels below this merge all their children (cells up to 64 blocks).
+const END_UNION_LEVELS: u32 = 3;
 const MAGIC: &[u8; 4] = b"HLP1";
-const FORMAT: u8 = 1;
+/// In the folder's name too: pages of another format or rule are built again.
+const FORMAT: u8 = 2;
 
 type Key = (u32, i32, i32);
 
@@ -71,6 +76,8 @@ struct Pyramid {
     /// other blocks, so their pages are built again.
     key: [u32; 2],
     cache: Mutex<PageCache>,
+    /// Levels below this merge all their children rather than take their median: the End's.
+    union_levels: u32,
     /// Region pages built and to build in the builder's current pass.
     progress: Mutex<Option<(usize, usize)>>,
 }
@@ -218,9 +225,14 @@ fn pyramid<G>(generator: &Persistent<G>) -> Arc<Pyramid> {
     ];
     let pyramid = Arc::new(Pyramid {
         root: root.clone(),
-        // Pages of another registry lie in a folder of their own, so they are built again.
-        dir: (root.join("data").join("handy_lod")).join(format!("{}-{}", key[0], key[1])),
+        // Pages of another format or registry lie in a folder of their own: built again.
+        dir: (root.join("data").join("handy_lod")).join(format!("v{FORMAT}-{}-{}", key[0], key[1])),
         key,
+        union_levels: if root.file_name().is_some_and(|name| name == "the_end") {
+            END_UNION_LEVELS
+        } else {
+            0
+        },
         cache: Mutex::default(),
         progress: Mutex::new(None),
     });
@@ -421,6 +433,8 @@ impl Builder {
         });
         let mut cells = vec![None; CELLS];
         let mut kids = Vec::with_capacity(4);
+        let union = level < self.pyramid.union_levels;
+        let mut scratch: Box<[Column; 256]> = Box::new(std::array::from_fn(|_| Column::default()));
         for cz in 0..PAGE {
             for cx in 0..PAGE {
                 kids.clear();
@@ -434,7 +448,11 @@ impl Builder {
                         }
                     }
                 }
-                cells[(cz * PAGE + cx) as usize] = pick(&mut kids);
+                cells[(cz * PAGE + cx) as usize] = if union {
+                    merge(&kids, &mut scratch)
+                } else {
+                    pick(&mut kids)
+                };
             }
         }
         cells
@@ -448,6 +466,17 @@ fn pick(kids: &mut [&Column]) -> Option<Column> {
     }
     kids.sort_by_key(|column| std::cmp::Reverse(top(column)));
     Some(kids[1].clone())
+}
+
+/// All of a cell's saved children in one column, as upstream merges a chunk's footprint.
+fn merge(kids: &[&Column], scratch: &mut [Column; 256]) -> Option<Column> {
+    if kids.is_empty() {
+        return None;
+    }
+    for (i, slot) in [0, 1, 16, 17].into_iter().enumerate() {
+        scratch[slot] = kids.get(i).map_or_else(Column::default, |&kid| kid.clone());
+    }
+    Some(Column::reduced(scratch, 0, 0, 2))
 }
 
 fn top(column: &Column) -> i32 {
@@ -623,5 +652,13 @@ mod tests {
             Some(void.clone()),
             "a lone spike"
         );
+        let mut scratch: Box<[Column; 256]> = Box::new(std::array::from_fn(|_| Column::default()));
+        let island = merge(&[&void, &high, &void], &mut scratch).expect("merged");
+        assert_eq!(
+            top(&island),
+            120,
+            "an island under a quarter of the cell stays"
+        );
+        assert_eq!(merge(&[], &mut scratch), None);
     }
 }
