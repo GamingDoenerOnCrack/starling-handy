@@ -443,6 +443,9 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
     let mut known = Known::default();
     let began = Instant::now();
     let mut done = 0;
+    // Chunks skipped as known: they don't count toward the rate, or a sweep started again
+    // showed tens of thousands a second and a few minutes left.
+    let mut skipped = 0;
     let mut next = 0;
     let mut pending: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
     let mut heard = Instant::now();
@@ -461,6 +464,7 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
             next += 1;
             if pyramid.as_ref().is_some_and(|p| known.holds(p, key)) {
                 done += 1;
+                skipped += 1;
             } else {
                 pending.insert(key);
             }
@@ -492,7 +496,7 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
         }
         if let Some(s) = lock(&SWEEP).as_mut() {
             s.done = done;
-            s.per_second = done as f32 / began.elapsed().as_secs_f32().max(0.1);
+            s.per_second = (done - skipped) as f32 / began.elapsed().as_secs_f32().max(0.1);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
