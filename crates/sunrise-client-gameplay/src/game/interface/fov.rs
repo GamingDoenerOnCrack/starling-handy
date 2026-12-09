@@ -250,11 +250,13 @@ impl ClientGame<'_> {
         let yaw = self
             .camera_subject()
             .map_or(self.common.yaw, |c| c.camera.y_rot);
-        sunrise_client::lod::ZoomAim::new(
+        // Handy fork: settled, so the zoom easing in doesn't plan far terrain every frame
+        // (game/handy/zoom.rs).
+        crate::game::client_side::handy_zoom::settle_aim(sunrise_client::lod::ZoomAim::new(
             yaw,
             self.fov_degrees(1.0, camera),
             self.zoom_magnification(camera),
-        )
+        ))
     }
     /// `Camera.calculateHudFov`: the first-person hand's field of view.
     pub fn hud_fov_degrees(&self, partial: f32, camera: [f64; 3]) -> f32 {
