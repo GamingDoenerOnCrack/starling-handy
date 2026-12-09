@@ -4669,7 +4669,9 @@ impl crate::game::ClientGame<'_> {
         let depth_far = sunrise_client::camera::depth_far(
             render_distance_chunks,
             self.client.settings.cloud_range,
-        );
+        )
+        // Handy fork: the far plane past far terrain, or it is cut off (game/handy/far_view.rs).
+        .max(self.handy_depth_far());
         let mods_read_camera = !mod_api::__private::mods().is_empty();
         let view_transform = if camera_effects
             && self.common.player.is_some()

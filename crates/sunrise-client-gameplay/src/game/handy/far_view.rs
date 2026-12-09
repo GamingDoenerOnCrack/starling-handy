@@ -46,6 +46,9 @@ const BATTERY_COARSER: u8 = 2;
 /// 40: the display's 120 Hz paces 45 down to 40 anyway.
 const BATTERY_FPS: u32 = 40;
 /// The haze: from this share of far terrain's reach, thickest past its edge.
+/// The far plane reaches this far past far terrain's reach (its tiles' corners, the camera's
+/// height).
+const DEPTH_MARGIN: f32 = 1.5;
 const HAZE_START: f32 = 0.2;
 const HAZE_END: f32 = 1.1;
 
@@ -183,6 +186,17 @@ impl crate::game::ClientGame<'_> {
             h::NO_FOCUS
         };
         h::FOCUS_YAW.store(focus, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The far plane far terrain needs: its reach and a margin, 0 without it. Vanilla's covers
+    /// four times the render distance or the cloud range (2,048 blocks at 128), so far terrain
+    /// past it was cut off in a hard line (measured in the End, 2026-12-09: nothing past about
+    /// 2,000 blocks at End Reach "Ganzes End").
+    pub(in crate::game) fn handy_depth_far(&self) -> f32 {
+        if self.client.lod.0.is_none() || self.client.title.0.is_some() {
+            return 0.0;
+        }
+        self.lod_distance() as f32 * 16.0 * DEPTH_MARGIN
     }
 
     /// The fog's render distance band for the distant haze, `None` without it: from

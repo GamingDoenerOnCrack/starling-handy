@@ -459,6 +459,14 @@ impl crate::game::ClientGame<'_> {
     /// the area that was generated (never down), saved with the graphics settings.
     fn handy_prerender_finish(&mut self, r: &Run) {
         self.common.options.pregen = r.pregen_before;
+        // "Nur Fernsicht" leaves LOD Distance alone: the End's reach is the Handy page's.
+        if r.far_only {
+            log::info!(
+                "Handy: Fernsicht-Lauf fertig in {}",
+                minutes(Instant::now().duration_since(r.began))
+            );
+            return;
+        }
         let want = (r.radius / 16).min(LOD_LIMIT);
         let settings = &mut self.client.settings.sunrise;
         if settings.lod_distance < want {
