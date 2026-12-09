@@ -19,7 +19,8 @@ const R: Ordering = Ordering::Relaxed;
 /// How far the End's far terrain reaches, as a multiple of the LOD Distance slider: 4 or 8, or 0
 /// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 16,384 blocks).
 pub static END_REACH: AtomicU8 = AtomicU8::new(4);
-/// The End's far terrain detail: 0 Normal, 1 High, 2 Ultra, 3 Auto (held near `AUTO_TARGET_MS`).
+/// The End's far terrain detail: 0 Normal, 1 High, 2 Ultra, 4 Extreme, 3 Auto (held near
+/// `AUTO_TARGET_MS`). Extreme also generates the End's far chunks in full (`detail_level`).
 pub static END_QUALITY: AtomicU8 = AtomicU8::new(0);
 /// Far terrain one step finer where the camera looks (a wide cone), as before behind it.
 pub static FOCUS: AtomicBool = AtomicBool::new(false);
@@ -39,7 +40,7 @@ pub static END_ISLANDS_FINE: AtomicBool = AtomicBool::new(true);
 /// A light haze over the farthest far terrain while Sunrise's own fog is off: depth, and no hard
 /// edge where far terrain ends.
 pub static HAZE: AtomicBool = AtomicBool::new(false);
-/// Battery mode: 45 frames a second at most, and far terrain a step coarser.
+/// Battery mode: 40 frames a second at most, and far terrain a step coarser.
 pub static BATTERY: AtomicBool = AtomicBool::new(false);
 /// More far decoration threads while the player stands still (`decoration_threads`).
 pub static DECORATION_BOOST: AtomicBool = AtomicBool::new(false);
@@ -76,8 +77,11 @@ pub static GPU_CENTI_MS: AtomicU32 = AtomicU32::new(0);
 
 /// Auto aims for this GPU time a frame: 60 frames a second leave 16.7 ms, the rest is headroom.
 pub const AUTO_TARGET_MS: f32 = 12.0;
-/// Auto's steps go from 0 (Normal) up to this one (twice Ultra's distance).
-pub const AUTO_MAX: u8 = 8;
+/// Auto's steps go from 0 (Normal) up to this one, past Extreme (measured 2026-12-09: the End
+/// at Auto 8, 2.1 million far quads, cost the Xclipse 550 about 8.5 ms a frame).
+pub const AUTO_MAX: u8 = 14;
+/// End Quality Extreme.
+pub const EXTREME: u8 = 4;
 /// Degrees the focus yaw is rounded to: turning a little does not plan far terrain again.
 pub const FOCUS_STEP: i32 = 30;
 /// Half the focus cone, in degrees: more than the screen's, so a turn finds it ready.
@@ -143,7 +147,11 @@ pub fn zoom_boost_cap(cap: i32) -> i32 {
 /// The coarsest far tile level whose chunks are generated in full, Sunrise's `default` but in the
 /// End with `END_SEED_DETAIL`.
 pub fn detail_level(default: u8) -> u8 {
-    if IN_END.load(R) && END_SEED_DETAIL.load(R) {
+    if !IN_END.load(R) {
+        default
+    } else if END_QUALITY.load(R) == EXTREME {
+        default.max(END_DETAIL_LEVEL + 1)
+    } else if END_SEED_DETAIL.load(R) {
         default.max(END_DETAIL_LEVEL)
     } else {
         default

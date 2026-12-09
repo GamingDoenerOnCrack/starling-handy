@@ -226,12 +226,41 @@ pub(super) fn seed<G>(generator: &Persistent<G>, key: (i32, i32), columns: &[Col
     }
 }
 
-/// Whether `SavedLodSampler::grid` takes cells `stride` blocks wide in this dimension as the
-/// union of four samples (`end_union`): the End's wide ones, with the Handy page's switch.
-pub(super) fn end_fine<G>(generator: &Persistent<G>, stride: i32) -> bool {
-    stride > h::END_FINE_FROM
-        && h::on(&h::END_ISLANDS_FINE)
-        && generator.save.root.file_name().is_some_and(|name| name == "the_end")
+/// Whether far terrain samples the End.
+pub(super) fn is_end<G>(generator: &Persistent<G>) -> bool {
+    generator.save.root.file_name().is_some_and(|name| name == "the_end")
+}
+
+/// Whether `SavedLodSampler::grid` takes the End's cells `stride` blocks wide as the union of
+/// four samples (`end_union`): the wide ones, with the Handy page's switch.
+pub(super) fn end_fine<G>(_generator: &Persistent<G>, stride: i32) -> bool {
+    stride > h::END_FINE_FROM && h::on(&h::END_ISLANDS_FINE)
+}
+
+/// The End's far cells, always sampled exactly: Reduced and Mobile far detail
+/// (`approximate`) search the density on a 64-block lattice first and sample only the band
+/// around what it found, and islands thinner than that step are missed: past the saved chunks
+/// the End's far terrain ended in a hard line, with nothing beyond.
+pub(super) fn end_grid(
+    inner: &mut dyn sunrise_level::chunk_streamer::LodSampler,
+    approximate: bool,
+    union: bool,
+    [x, z]: [i32; 2],
+    stride: i32,
+    side: usize,
+) -> Vec<Column> {
+    if approximate {
+        inner.set_approximate(false);
+    }
+    let columns = if union {
+        end_union(inner, x, z, stride, side)
+    } else {
+        inner.grid(x, z, stride, side)
+    };
+    if approximate {
+        inner.set_approximate(true);
+    }
+    columns
 }
 
 /// `side` x `side` cells `stride` wide from (`x`, `z`), each the union of the four samples of

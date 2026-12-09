@@ -112,15 +112,24 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
         side: usize,
     ) -> Vec<sunrise_level::lod_data::Column> {
         let approximate = self.approximate;
-        // Handy fork: in the End, wide cells as the union of four samples, never baked
+        // Handy fork: the End is sampled exactly (Reduced/Mobile's coarse band search misses
+        // floating islands) and never baked, wide cells as the union of four samples
         // (save/handy_lod.rs).
-        let end_fine = super::handy_lod::end_fine(&self.generator, stride);
+        let end = super::handy_lod::is_end(&self.generator);
+        let end_fine = end && super::handy_lod::end_fine(&self.generator, stride);
         let baked = (self.bake.as_ref())
-            .filter(|_| !end_fine)
+            .filter(|_| !end)
             .and_then(|b| b.grid(approximate, [x, z], stride, side));
         let mut columns = baked.unwrap_or_else(|| {
-            if end_fine {
-                return super::handy_lod::end_union(&mut *self.inner, x, z, stride, side);
+            if end {
+                return super::handy_lod::end_grid(
+                    &mut *self.inner,
+                    approximate,
+                    end_fine,
+                    [x, z],
+                    stride,
+                    side,
+                );
             }
             let columns = self.inner.grid(x, z, stride, side);
             if let Some(bake) = &self.bake {

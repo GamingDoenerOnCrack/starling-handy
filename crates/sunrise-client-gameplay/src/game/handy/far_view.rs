@@ -6,7 +6,7 @@
 //!   It changes a step at a time and seldom: each change plans far terrain again;
 //! - Lookout: standing still a moment, or zooming, makes far terrain finer until the player moves;
 //! - Sharper where you look: the yaw, rounded, for the focus cone (`lod/handy.rs`);
-//! - Battery mode: 45 fps at most and far terrain a step coarser;
+//! - Battery mode: 40 fps at most and far terrain a step coarser;
 //! - Distant haze: the fog's render distance band moved out to the far terrain's edge.
 //!
 //! The state is process-wide (one game per process), so the game's structs stay as Sunrise has
@@ -35,16 +35,19 @@ const STILL_FOR: Duration = Duration::from_secs(2);
 /// Moving less than this a frame (blocks, degrees) is standing still.
 const STILL_MOVE: f64 = 0.02;
 const STILL_TURN: f32 = 0.5;
-/// High's and Ultra's extra detail, and the lookout's, in quarter steps (`handy::scaled`).
-const HIGH: u8 = 2;
-const ULTRA: u8 = 4;
+/// High's, Ultra's and Extreme's extra detail, and the lookout's, in quarter steps
+/// (`handy::scaled`: four double the distance where a tile splits).
+const HIGH: u8 = 3;
+const ULTRA: u8 = 6;
+const EXTREME: u8 = 11;
 const LOOKOUT: u8 = 2;
 /// Battery mode: far terrain this many quarter steps coarser, and this frame cap.
 const BATTERY_COARSER: u8 = 2;
-const BATTERY_FPS: u32 = 45;
+/// 40: the display's 120 Hz paces 45 down to 40 anyway.
+const BATTERY_FPS: u32 = 40;
 /// The haze: from this share of far terrain's reach, thickest past its edge.
-const HAZE_START: f32 = 0.45;
-const HAZE_END: f32 = 1.5;
+const HAZE_START: f32 = 0.2;
+const HAZE_END: f32 = 1.1;
 
 struct State {
     gpu: f32,
@@ -122,6 +125,7 @@ impl crate::game::ClientGame<'_> {
             1 => HIGH,
             2 => ULTRA,
             3 => s.auto,
+            h::EXTREME => EXTREME,
             _ => 0,
         };
 

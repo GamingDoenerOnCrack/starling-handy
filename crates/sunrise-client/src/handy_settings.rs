@@ -180,6 +180,7 @@ static CHOICES: [Choice; 3] = [
             (0, "normal", "handy.value.normal"),
             (1, "high", "handy.value.high"),
             (2, "ultra", "handy.value.ultra"),
+            (4, "extreme", "handy.value.extreme"),
             (3, "auto", "handy.value.auto"),
         ],
         default: 0,
@@ -306,7 +307,7 @@ impl Page for HandyPage {
                     Row::Note(format!("GPU {:.1} ms{auto}", f64::from(gpu) / 100.0))
                 }
                 Item::Store => Row::Note(format!(
-                    "Fernsicht-Speicher: {}",
+                    "Far store / Fernsicht-Speicher: {}",
                     megabytes(h::FAR_STORE_BYTES.load(std::sync::atomic::Ordering::Relaxed))
                 )),
                 Item::Delete => Row::button(if delete_asked() {
@@ -382,7 +383,7 @@ const DE_DE: &str = r#"{
   "handy.end_reach": "End-Reichweite",
   "handy.end_reach.about": "Wie weit man im End sieht, als Vielfaches der LOD-Distanz. Ganzes End: 16.384 Blöcke in jede Richtung.",
   "handy.end_quality": "End-Qualität",
-  "handy.end_quality.about": "Wie fein die Fernsicht im End ist. Auto hält die Grafikkarte bei etwa 12 ms und dreht runter, wenn das Handy warm wird.",
+  "handy.end_quality.about": "Wie fein die Fernsicht im End ist. Extrem: viel feiner und mit allen Details aus dem Seed. Auto hält die Grafikkarte bei etwa 12 ms und dreht runter, wenn das Handy warm wird.",
   "handy.end_seed_detail": "End-Details aus dem Seed",
   "handy.end_seed_detail.about": "Ferne End-Chunks werden mit Chorus, kleinen Inseln und Endstädten erzeugt und für später gemerkt. Kostet CPU.",
   "handy.end_islands_fine": "Kleine Inseln halten",
@@ -402,7 +403,7 @@ const DE_DE: &str = r#"{
   "handy.decoration_boost": "Mehr Kerne im Stand",
   "handy.decoration_boost.about": "Wenn du still stehst, erzeugen mehr Kerne die Fernsicht-Details. Wird wärmer.",
   "handy.battery": "Akku-Modus",
-  "handy.battery.about": "Höchstens 45 Bilder pro Sekunde und eine etwas gröbere Fernsicht. Für lange Runden ohne Kabel.",
+  "handy.battery.about": "Höchstens 40 Bilder pro Sekunde und eine etwas gröbere Fernsicht. Für lange Runden ohne Kabel.",
   "handy.far_store.delete": "Fernsicht-Speicher löschen",
   "handy.far_store.confirm": "Wirklich löschen? Nochmal tippen",
   "handy.far_store.about": "Die Fernsicht-Seiten der aktuellen Welt und Dimension. Löschen baut sie beim Spielen neu auf, die Welt selbst bleibt.",
@@ -412,6 +413,7 @@ const DE_DE: &str = r#"{
   "handy.value.normal": "Normal",
   "handy.value.high": "Hoch",
   "handy.value.ultra": "Ultra",
+  "handy.value.extreme": "Extrem",
   "handy.value.auto": "Auto"
 }"#;
 
@@ -424,7 +426,7 @@ const EN_US: &str = r#"{
   "handy.end_reach": "End Reach",
   "handy.end_reach.about": "How far you see in the End, as a multiple of LOD Distance. Whole End: 16,384 blocks each way.",
   "handy.end_quality": "End Quality",
-  "handy.end_quality.about": "How fine far terrain is in the End. Auto keeps the GPU near 12 ms and steps down when the phone gets warm.",
+  "handy.end_quality.about": "How fine far terrain is in the End. Extreme: much finer, with every detail from the seed. Auto keeps the GPU near 12 ms and steps down when the phone gets warm.",
   "handy.end_seed_detail": "End Detail from the Seed",
   "handy.end_seed_detail.about": "Far End chunks are generated with chorus, small islands and End cities, and kept for later. Costs CPU.",
   "handy.end_islands_fine": "Keep Small Islands",
@@ -444,7 +446,7 @@ const EN_US: &str = r#"{
   "handy.decoration_boost": "More Cores When Still",
   "handy.decoration_boost.about": "While you stand still, more cores build far terrain detail. Runs warmer.",
   "handy.battery": "Battery Mode",
-  "handy.battery.about": "At most 45 frames a second and slightly coarser far terrain, for long sessions unplugged.",
+  "handy.battery.about": "At most 40 frames a second and slightly coarser far terrain, for long sessions unplugged.",
   "handy.far_store.delete": "Delete Far Terrain Store",
   "handy.far_store.confirm": "Really delete? Tap again",
   "handy.far_store.about": "This world's and dimension's far terrain pages. Deleting rebuilds them as you play; the world itself stays.",
@@ -454,6 +456,7 @@ const EN_US: &str = r#"{
   "handy.value.normal": "Normal",
   "handy.value.high": "High",
   "handy.value.ultra": "Ultra",
+  "handy.value.extreme": "Extreme",
   "handy.value.auto": "Auto"
 }"#;
 
