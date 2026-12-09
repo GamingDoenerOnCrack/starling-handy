@@ -126,6 +126,8 @@ static HANDY_AIM: Mutex<(u64, Option<Instant>, u64)> = Mutex::new((0, None, 0));
 /// How long the fork's zoom aim stays after the zoom ends: a quick second zoom finds it ready.
 const HANDY_AIM_KEEP: std::time::Duration = std::time::Duration::from_millis(2500);
 
+/// About how many tiles a zoom may add to far terrain.
+const ZOOM_TILES: f64 = 4_000.0;
 /// Where a zoomed view's centre is taken to meet the ground (End islands, the Overworld's sea).
 const GROUND_Y: f64 = 64.0;
 /// Farthest a ground aim reaches; past it the view counts as along the ground.
@@ -141,14 +143,25 @@ const GROUND_REACH: f64 = 40_000.0;
 pub(in crate::game) fn handy_aim(view: Option<(f32, f32, f32, f32, [f64; 3])>) {
     use sunrise_level::handy as h;
     let wanted = view.map_or(0, |(yaw, pitch, fov, magnification, camera)| {
-        let boost = (magnification.round() as u32).min(u32::from(h::get(&h::ZOOM_BOOST)));
-        if boost < 2 {
-            return 0;
-        }
         // The view's half-diagonal: a phone's screen is about twice as wide as high.
         let half = f64::from(fov) * 1.25;
         let (yaw_r, pitch_r) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
         let down = pitch_r.sin();
+        // No more boost than about `ZOOM_TILES` tiles take: the finest tiles there are the
+        // distance over 16 times the boost and far terrain's own detail, and the ground the zoom
+        // covers grows with its half-angle (at 8x from 3,000 blocks up, boost 8 at Extreme
+        // planned 42,000 tiles).
+        let detail = 2f64.powf(
+            (f64::from(h::get(&h::FINER)) - f64::from(h::get(&h::COARSER))) / 4.0,
+        );
+        let room = (ZOOM_TILES / std::f64::consts::PI).sqrt() * down.max(0.25)
+            / (16.0 * detail * half.to_radians().tan().max(1e-3));
+        let boost = (magnification.round() as u32)
+            .min(u32::from(h::get(&h::ZOOM_BOOST)))
+            .min(room.max(1.0) as u32);
+        if boost < 2 {
+            return 0;
+        }
         let height = camera[1] - GROUND_Y;
         if down > 0.05 && height > 0.0 {
             let slant = height / down;

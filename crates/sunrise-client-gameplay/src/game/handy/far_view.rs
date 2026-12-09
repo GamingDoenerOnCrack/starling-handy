@@ -67,7 +67,23 @@ struct State {
     still_since: Option<Instant>,
     /// The frame cap battery mode replaced, to give back when it is turned off.
     battery_fps: Option<u32>,
+    /// Quarter steps far terrain is made coarser because it planned too many tiles, and when
+    /// that last changed (`TILES_HIGH`).
+    budget_cut: u8,
+    budget_changed: Instant,
+    budget_looked: Instant,
 }
+
+/// Far terrain plans at most about this many tiles before the fork's detail is turned down:
+/// measured on the phone (Xclipse 550, 2026-12-09), 14,000 tiles left the CPU 6 ms a frame and
+/// 28,000 to 42,000 took it to 14-40 ms (30-50 fps), whatever the quality setting asked for.
+const TILES_HIGH: usize = 18_000;
+/// ... and turned up again once the plan is under this many.
+const TILES_LOW: usize = 9_000;
+/// A step of the budget's cut, and how long between two.
+const BUDGET_STEP: u8 = 2;
+const BUDGET_DOWN_GAP: Duration = Duration::from_secs(2);
+const BUDGET_UP_GAP: Duration = Duration::from_secs(12);
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -88,6 +104,9 @@ impl crate::game::ClientGame<'_> {
             yaw: 0.0,
             still_since: None,
             battery_fps: None,
+            budget_cut: 0,
+            budget_changed: now,
+            budget_looked: now,
         });
         let in_world = self.client.title.0.is_none() && self.common.player.is_some();
         let end = in_world && self.end_skybox();
@@ -177,7 +196,22 @@ impl crate::game::ClientGame<'_> {
         let battery = h::on(&h::BATTERY);
         let finer = if end { end_finer } else { 0 }.saturating_add(lookout);
         h::put(&h::FINER, finer);
-        h::put(&h::COARSER, if battery { BATTERY_COARSER } else { 0 });
+        // The tile budget: any quality, Extreme too, is turned down while far terrain plans more
+        // tiles than the phone lists in a frame, and back up once there is room again.
+        if now.duration_since(s.budget_looked) >= Duration::from_millis(500) {
+            s.budget_looked = now;
+            let planned = self.client.lod.0.as_ref().map_or(0, |lod| lod.progress().0);
+            let since = now.duration_since(s.budget_changed);
+            if planned > TILES_HIGH && since >= BUDGET_DOWN_GAP && s.budget_cut < 16 {
+                s.budget_cut += BUDGET_STEP;
+                s.budget_changed = now;
+            } else if planned < TILES_LOW && since >= BUDGET_UP_GAP && s.budget_cut > 0 {
+                s.budget_cut -= 1;
+                s.budget_changed = now;
+            }
+        }
+        let coarser = if battery { BATTERY_COARSER } else { 0 } + s.budget_cut;
+        h::put(&h::COARSER, coarser);
         let fps = &mut self.client.settings.max_fps;
         match (battery, s.battery_fps) {
             (true, None) => {
