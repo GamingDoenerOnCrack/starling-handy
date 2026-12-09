@@ -12,8 +12,13 @@ static LOWEST: AtomicI32 = AtomicI32::new(i32::MIN);
 
 /// The lowest section (block y / 16) the search reaches from `camera_y` with `radius` chunks.
 fn lowest(camera_y: f64, radius: i32) -> i32 {
-    (camera_y.floor() as i32).div_euclid(16) - radius
+    // Above every world's highest section the answer stays the same (nothing reached), so a
+    // fall from high up doesn't build the covered set again every 16 blocks.
+    ((camera_y.floor() as i32).div_euclid(16) - radius).min(TOP_SECTION)
 }
+
+/// A section above vanilla's highest blocks (y 384 and up): a reach starting there reaches none.
+const TOP_SECTION: i32 = 24;
 
 /// Whether the reach moved since the covered set was last built: it is built again then.
 pub(in crate::game) fn reach_moved(camera_y: f64, radius: i32) -> bool {

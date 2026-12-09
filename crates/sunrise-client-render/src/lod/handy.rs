@@ -51,7 +51,8 @@ pub(super) fn threshold(threshold: i64, key: super::TileKey, camera: [i32; 2]) -
         finer = finer.saturating_add(h::FOCUS_FINER);
     }
     // The fork's zoom: where the zoomed view looks, as fine as the zoom magnifies.
-    h::scaled(threshold, finer, coarser).saturating_mul(h::zoom_boost_at(zoom, dx, dz, radius))
+    let zoom = h::zoom_boost_at(zoom, camera, dx, dz, radius);
+    h::scaled(threshold, finer, coarser).saturating_mul(zoom)
 }
 
 /// The coarsest tile level whose chunks are generated in full: Sunrise's `default`, deeper in the

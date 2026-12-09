@@ -256,7 +256,7 @@ impl ClientGame<'_> {
                 pitch,
                 self.fov_degrees(1.0, camera),
                 self.zoom_magnification(camera),
-                camera[1],
+                camera,
             )
         }));
         if handy || !self.client.settings.extras.lod_zoom_detail {

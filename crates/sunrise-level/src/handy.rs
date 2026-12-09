@@ -132,32 +132,72 @@ pub static ZOOM_AIM: AtomicU64 = AtomicU64::new(0);
 const ZOOM_GROUND_Y: f64 = 64.0;
 const ZOOM_GROUND_SLACK: f64 = 160.0;
 
-/// `ZOOM_AIM`'s value: the view's yaw and pitch (degrees, vanilla's), the cone's half-angle,
-/// the boost, and the camera's height.
+/// Marks a ground aim ([`pack_ground_aim`]) apart from a cone ([`pack_zoom_aim`]).
+const GROUND: u64 = 1 << 63;
+
+/// `ZOOM_AIM`'s value for a view whose centre meets the ground: the spot it looks at and the
+/// circle around it the zoomed view covers. It doesn't change while the camera moves toward the
+/// spot (a fall while zooming at it), so far terrain isn't planned again all the way down: the
+/// circle's radius goes in steps of a half power of two.
+pub fn pack_ground_aim(x: f64, z: f64, radius: f64, boost: u32) -> u64 {
+    let step = (radius.max(16.0).log2() * 2.0).ceil().clamp(8.0, 60.0);
+    let grid = 2f64.powf(step / 2.0) / 4.0;
+    let snap = |v: f64| ((v / grid).round() * grid / 16.0).clamp(-32_000.0, 32_000.0) as i16;
+    u64::from(snap(x) as u16)
+        | u64::from(snap(z) as u16) << 16
+        | (step as u64) << 32
+        | u64::from(boost.clamp(2, 255)) << 48
+        | GROUND
+}
+
+/// `ZOOM_AIM`'s value for a view along the ground (its centre meets none in reach): the view's
+/// yaw and pitch (degrees, vanilla's), the cone's half-angle, the boost, and the camera's height.
 pub fn pack_zoom_aim(yaw: f32, pitch: f32, half: f32, boost: u32, camera_y: f64) -> u64 {
     let yaw = ((yaw + 180.0).rem_euclid(360.0) - 180.0) * 10.0;
     let pitch = pitch.clamp(-90.0, 90.0) * 10.0;
     let half = (half * 100.0).clamp(1.0, 65_535.0);
     let boost = boost.clamp(2, 255);
-    let y = (camera_y / 128.0).round().clamp(-127.0, 127.0) as i8;
+    let y = (camera_y / 128.0).round().clamp(-63.0, 63.0) as i8;
     u64::from(yaw.round() as i16 as u16)
         | u64::from(pitch.round() as i16 as u16) << 16
         | u64::from(half.round() as u16) << 32
         | u64::from(boost) << 48
-        | u64::from(y as u8) << 56
+        | u64::from(y as u8 & 0x7f) << 56
 }
 
-/// How many times further a tile `dx`, `dz` blocks from the camera (its centre), `radius` blocks
-/// across, splits for the zoom `aim` ([`ZOOM_AIM`]): its boost inside the cone, 1 outside.
-pub fn zoom_boost_at(aim: u64, dx: f64, dz: f64, radius: f64) -> i64 {
+/// Far terrain plans again when the camera's height above the world crosses a step: 32 blocks
+/// near the top, a sixteenth of the height (in powers of two) farther up. Sunrise's 32 all the
+/// way planned it again three times a second in a fall from 6,000 blocks, each a hitch.
+pub fn elevation_step(elevation: f64) -> i32 {
+    let elevation = elevation.max(0.0) as i32;
+    let step = (elevation / 16).max(32) as u32;
+    let step = step.next_power_of_two() as i32;
+    elevation / step * step
+}
+
+/// How many times further a tile splits for the zoom `aim` ([`ZOOM_AIM`]): its boost where the
+/// zoomed view looks, 1 elsewhere. The tile's centre is `dx`, `dz` blocks from the camera,
+/// `camera` its position, and `radius` covers it.
+pub fn zoom_boost_at(aim: u64, camera: [i32; 2], dx: f64, dz: f64, radius: f64) -> i64 {
     if aim == 0 {
         return 1;
+    }
+    let boost = (aim >> 48 & 0xff) as i64;
+    if aim & GROUND != 0 {
+        let x = f64::from((aim & 0xffff) as u16 as i16) * 16.0;
+        let z = f64::from((aim >> 16 & 0xffff) as u16 as i16) * 16.0;
+        let circle = 2f64.powf((aim >> 32 & 0xff) as f64 / 2.0);
+        let (tx, tz) = (f64::from(camera[0]) + dx - x, f64::from(camera[1]) + dz - z);
+        return if (tx * tx + tz * tz).sqrt() <= circle + radius {
+            boost
+        } else {
+            1
+        };
     }
     let yaw = f64::from((aim & 0xffff) as u16 as i16) / 10.0;
     let pitch = f64::from((aim >> 16 & 0xffff) as u16 as i16) / 10.0;
     let half = f64::from((aim >> 32 & 0xffff) as u16) / 100.0;
-    let boost = (aim >> 48 & 0xff) as i64;
-    let camera_y = f64::from((aim >> 56) as u8 as i8) * 128.0;
+    let camera_y = f64::from((((aim >> 56) as u8) << 1) as i8 >> 1) * 128.0;
     let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
     // Vanilla's view vector: yaw 0 looks toward +z, pitch down is positive.
     let dir = [
@@ -268,6 +308,21 @@ mod tests {
         assert_eq!(scaled(100, 4, 0), 200);
         assert_eq!(scaled(100, 0, 4), 50);
         assert_eq!(scaled(100, 2, 0), 141);
+    }
+
+    #[test]
+    fn a_ground_aim_covers_its_circle_and_a_cone_its_direction() {
+        let aim = pack_ground_aim(1000.0, -500.0, 300.0, 64);
+        assert_eq!(zoom_boost_at(aim, [0, 0], 1000.0, -500.0, 8.0), 64);
+        assert_eq!(zoom_boost_at(aim, [0, 0], -1000.0, -500.0, 8.0), 1);
+        // The camera falling toward the spot keeps the same aim.
+        assert_eq!(aim, pack_ground_aim(1001.0, -499.0, 290.0, 64));
+        // Looking toward +x (yaw -90), level, from y 100.
+        let cone = pack_zoom_aim(-90.0, 0.0, 2.0, 16, 100.0);
+        assert_eq!(zoom_boost_at(cone, [0, 0], 5000.0, 0.0, 8.0), 16);
+        assert_eq!(zoom_boost_at(cone, [0, 0], -5000.0, 0.0, 8.0), 1);
+        assert_eq!(elevation_step(6000.0), 5632);
+        assert_eq!(elevation_step(100.0), 96);
     }
 
     #[test]

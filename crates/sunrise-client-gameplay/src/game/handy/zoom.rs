@@ -126,21 +126,43 @@ static HANDY_AIM: Mutex<(u64, Option<Instant>, u64)> = Mutex::new((0, None, 0));
 /// How long the fork's zoom aim stays after the zoom ends: a quick second zoom finds it ready.
 const HANDY_AIM_KEEP: std::time::Duration = std::time::Duration::from_millis(2500);
 
+/// Where a zoomed view's centre is taken to meet the ground (End islands, the Overworld's sea).
+const GROUND_Y: f64 = 64.0;
+/// Farthest a ground aim reaches; past it the view counts as along the ground.
+const GROUND_REACH: f64 = 40_000.0;
+
 /// The fork's zoom, as far terrain sees it: `Some((yaw, pitch, field of view, magnification,
-/// camera height))` while zoomed. The cone is what the zoomed view covers (corners included),
-/// rounded to a fraction of it so panning slowly doesn't plan again each frame, and it applies
-/// once it held still for `AIM_SETTLE`. Far terrain plans for it alone; Sunrise's own wedge
+/// camera))` while zoomed. Looking down, it is the circle of ground the zoomed view covers
+/// around the spot it looks at, which stays put while the camera falls toward it; along the
+/// ground, the cone the view covers (`sunrise_level::handy::zoom_boost_at`). Either is rounded
+/// to a fraction of itself so panning slowly doesn't plan again each frame, and applies once it
+/// held still for `AIM_SETTLE`. Far terrain plans for it alone; Sunrise's own wedge
 /// (`lod_aim`) stays for the spyglass.
-pub(in crate::game) fn handy_aim(view: Option<(f32, f32, f32, f32, f64)>) {
+pub(in crate::game) fn handy_aim(view: Option<(f32, f32, f32, f32, [f64; 3])>) {
     use sunrise_level::handy as h;
-    let wanted = view.map_or(0, |(yaw, pitch, fov, magnification, camera_y)| {
+    let wanted = view.map_or(0, |(yaw, pitch, fov, magnification, camera)| {
         let boost = (magnification.round() as u32).min(u32::from(h::get(&h::ZOOM_BOOST)));
         if boost < 2 {
             return 0;
         }
+        // The view's half-diagonal: a phone's screen is about twice as wide as high.
+        let half = f64::from(fov) * 1.25;
+        let (yaw_r, pitch_r) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+        let down = pitch_r.sin();
+        let height = camera[1] - GROUND_Y;
+        if down > 0.05 && height > 0.0 {
+            let slant = height / down;
+            if slant < GROUND_REACH {
+                let flat = slant * pitch_r.cos();
+                let x = camera[0] - yaw_r.sin() * flat;
+                let z = camera[2] + yaw_r.cos() * flat;
+                let radius = slant * half.to_radians().tan() / down.max(0.25);
+                return h::pack_ground_aim(x, z, radius, boost);
+            }
+        }
         let step = (fov * 0.25).clamp(0.2, 5.0);
         let round = |a: f32| (a / step).round() * step;
-        h::pack_zoom_aim(round(yaw), round(pitch), fov * 1.25 + step, boost, camera_y)
+        h::pack_zoom_aim(round(yaw), round(pitch), half as f32 + step, boost, camera[1])
     });
     let now = Instant::now();
     let mut aim = HANDY_AIM.lock().unwrap_or_else(|e| e.into_inner());

@@ -2088,9 +2088,11 @@ impl Lod {
         covered: Option<FxHashSet<(i32, i32)>>,
         aim: Option<ZoomAim>,
     ) -> Vec<(TileKey, SectionMesh)> {
-        let elevation =
-            (((camera[1] - f64::from(MIN_Y + crate::chunk::HEIGHT)).clamp(0., 16384.)) as i32 / 32)
-                * 32;
+        // Handy fork: coarser steps high up, or a fall planned far terrain again every 32 blocks
+        // (sunrise-level's handy.rs).
+        let elevation = sunrise_level::handy::elevation_step(
+            (camera[1] - f64::from(MIN_Y + crate::chunk::HEIGHT)).clamp(0., 16384.),
+        );
         let camera = [camera[0].floor() as i32, camera[2].floor() as i32];
         // Replan at chunk boundaries, not on every camera movement.
         // `ZoomAim` rounds its yaw, so a zoom held still keeps one area and the
