@@ -14,7 +14,7 @@ const CANCEL: u8 = 184;
 /// The mode switch: everything, or far terrain only.
 const MODE: u8 = 185;
 /// The radius row: blocks around the spawn (everything) or around 0, 0 (far terrain only).
-const RADII: [(u8, u32, u32); 3] = [(181, 1000, 4000), (182, 2500, 8000), (183, 5000, 16000)];
+const RADII: [(u8, u32, u32); 3] = [(181, 1000, 8000), (182, 2500, 16000), (183, 5000, 32000)];
 
 /// The bottom row shows the radius choice. One title screen per process, so a flag will do.
 static CHOOSING: AtomicBool = AtomicBool::new(false);

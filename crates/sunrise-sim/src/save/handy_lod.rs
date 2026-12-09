@@ -423,7 +423,18 @@ pub fn sweep_start(radius: u32) -> bool {
     true
 }
 
+thread_local! {
+    /// This thread runs a sweep: its chunks go to the seed pages alone.
+    static SWEEPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs a sweep (`SavedLodSampler::drain_details` asks).
+pub(super) fn in_sweep() -> bool {
+    SWEEPING.with(std::cell::Cell::get)
+}
+
 fn run_sweep(factory: Factory, chunks: Vec<(i32, i32)>) {
+    SWEEPING.with(|s| s.set(true));
     let mut sampler = factory();
     let began = Instant::now();
     let mut done = 0;

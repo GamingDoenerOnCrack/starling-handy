@@ -79,7 +79,8 @@ impl crate::game::ClientGame<'_> {
         let s = guard.get_or_insert_with(|| State {
             gpu: 0.0,
             cpu: 0.0,
-            auto: 0,
+            // Auto starts at Extreme's detail and steps down at once when a frame runs long.
+            auto: EXTREME,
             over: None,
             under: None,
             stepped: now,
@@ -210,7 +211,14 @@ impl crate::game::ClientGame<'_> {
         if self.client.lod.0.is_none() || self.client.title.0.is_some() {
             return 0.0;
         }
-        self.lod_distance() as f32 * 16.0 * DEPTH_MARGIN
+        // From high up the far edge is farther than the reach: by the camera's height too.
+        let reach = f64::from(self.lod_distance()) * 16.0;
+        let height = self
+            .common
+            .player
+            .as_ref()
+            .map_or(0.0, |p| p.position.y.abs());
+        ((reach * reach + height * height).sqrt() * f64::from(DEPTH_MARGIN)) as f32
     }
 
     /// The fog's render distance band for the distant haze, `None` without it: from

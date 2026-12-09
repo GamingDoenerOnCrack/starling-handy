@@ -95,7 +95,11 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
             let columns = self.saved_columns(key).unwrap_or_else(|| {
-                self.generated.put(key.0, key.1, &generated);
+                // Handy fork: a sweep keeps only the pages' seeds, not every column of each
+                // chunk: a sweep of the whole End would fill gigabytes (save/handy_lod.rs).
+                if !super::handy_lod::in_sweep() {
+                    self.generated.put(key.0, key.1, &generated);
+                }
                 // Handy fork: into far terrain's seed pages too (save/handy_lod.rs).
                 super::handy_lod::seed(&self.generator, key, &generated);
                 generated
