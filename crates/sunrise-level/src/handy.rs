@@ -77,9 +77,10 @@ pub static GPU_CENTI_MS: AtomicU32 = AtomicU32::new(0);
 
 /// Auto aims for this GPU time a frame: 60 frames a second leave 16.7 ms, the rest is headroom.
 pub const AUTO_TARGET_MS: f32 = 12.0;
-/// Auto's steps go from 0 (Normal) up to this one, past Extreme (measured 2026-12-09: the End
-/// at Auto 8, 2.1 million far quads, cost the Xclipse 550 about 8.5 ms a frame).
-pub const AUTO_MAX: u8 = 14;
+/// Auto's steps go from 0 (Normal) up to this one, a step past Extreme (measured 2026-12-09: the
+/// End at 8, 2.1 million far quads, cost the Xclipse 550 about 8.5 ms a frame; at 11 the CPU
+/// listing 28k tiles fell to 30 fps).
+pub const AUTO_MAX: u8 = 10;
 /// End Quality Extreme.
 pub const EXTREME: u8 = 4;
 /// Degrees the focus yaw is rounded to: turning a little does not plan far terrain again.

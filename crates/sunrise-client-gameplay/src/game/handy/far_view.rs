@@ -39,7 +39,9 @@ const STILL_TURN: f32 = 0.5;
 /// (`handy::scaled`: four double the distance where a tile splits).
 const HIGH: u8 = 3;
 const ULTRA: u8 = 6;
-const EXTREME: u8 = 11;
+// Measured 2026-12-09 in the End (Xclipse 550): 8 is 2.1 million quads, ~10k tiles, 60 fps;
+// 11 was 5.9 million quads, 28k tiles, and the CPU listing them took 14-40 ms a frame.
+const EXTREME: u8 = 8;
 const LOOKOUT: u8 = 2;
 /// Battery mode: far terrain this many quarter steps coarser, and this frame cap.
 const BATTERY_COARSER: u8 = 2;
@@ -54,6 +56,8 @@ const HAZE_END: f32 = 1.1;
 
 struct State {
     gpu: f32,
+    /// The CPU's share of a frame, averaged as `gpu`: far terrain's tiles cost it too.
+    cpu: f32,
     auto: u8,
     over: Option<Instant>,
     under: Option<Instant>,
@@ -69,11 +73,12 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 impl crate::game::ClientGame<'_> {
     /// Each frame, after it was drawn: `gpu_ms` its GPU time when known.
-    pub(in crate::game) fn handy_far_view_frame(&mut self, gpu_ms: Option<f32>) {
+    pub(in crate::game) fn handy_far_view_frame(&mut self, gpu_ms: Option<f32>, cpu_ms: Option<f32>) {
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let s = guard.get_or_insert_with(|| State {
             gpu: 0.0,
+            cpu: 0.0,
             auto: 0,
             over: None,
             under: None,
@@ -99,7 +104,15 @@ impl crate::game::ClientGame<'_> {
             );
         }
 
+        if let Some(cpu) = cpu_ms.filter(|c| c.is_finite() && *c > 0.0) {
+            s.cpu = if s.cpu <= 0.0 {
+                cpu
+            } else {
+                s.cpu + (cpu - s.cpu) * GPU_WEIGHT
+            };
+        }
         // Auto: one step at a time, seldom, and down at once when the phone gets hot.
+        // The busier of GPU and CPU counts: many far tiles cost the CPU as much.
         let quality = h::get(&h::END_QUALITY);
         if quality == 3 && end {
             let system = self.system_sample();
@@ -107,8 +120,9 @@ impl crate::game::ClientGame<'_> {
                 || system.thermal_headroom.is_some_and(|t| t >= HOT_HEADROOM);
             let warm = hot || system.thermal_headroom.is_some_and(|t| t >= WARM_HEADROOM);
             let target = h::AUTO_TARGET_MS;
-            let over = s.gpu > target + OVER_MS;
-            let under = s.gpu > 0.0 && s.gpu < target - UNDER_MS && !warm;
+            let busy = s.gpu.max(s.cpu);
+            let over = busy > target + OVER_MS;
+            let under = s.gpu > 0.0 && busy < target - UNDER_MS && !warm;
             s.over = if over { s.over.or(Some(now)) } else { None };
             s.under = if under { s.under.or(Some(now)) } else { None };
             let may_step = now.duration_since(s.stepped) >= STEP_GAP;
