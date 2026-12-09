@@ -14,12 +14,13 @@ use winit::keyboard::KeyCode;
 
 /// Holding the zoom key: at least this much.
 const HOLD: f32 = 4.0;
-/// The most a pinch zooms: from 50,000 blocks up, the Endermen on the main island show.
-const MAX: f32 = 512.0;
-/// A pinch's zoom grows with the fingers' spread to this power: three pinches reach `MAX`.
+/// The most a pinch zooms: from 50,000 blocks up, an Enderman on the main island is about 20
+/// pixels across (at 512x, measured on the phone: 4 pixels).
+const MAX: f32 = 2048.0;
+/// A pinch's zoom grows with the fingers' spread to this power: two wide pinches reach `MAX`.
 const PINCH_POWER: f32 = 2.0;
 /// The narrowest field of view the zoom gives (degrees): `MAX` of a Quake Pro view.
-const MIN_FOV: f32 = 0.1;
+const MIN_FOV: f32 = 0.02;
 /// A pinch let go below this snaps back to no zoom.
 const SNAP: f32 = 1.15;
 /// How fast the view eases to the zoom: the share of the way left after a second.
