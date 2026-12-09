@@ -27,6 +27,7 @@ pub fn register() -> [Result<(), sunrise_hooks::TooLate>; 3] {
 enum Item {
     HeadEnd,
     EndReach,
+    EndReachRound,
     EndQuality,
     EndSeedDetail,
     EndIslandsFine,
@@ -46,9 +47,10 @@ enum Item {
     Delete,
 }
 
-const ITEMS: [Item; 19] = [
+const ITEMS: [Item; 20] = [
     Item::HeadEnd,
     Item::EndReach,
+    Item::EndReachRound,
     Item::EndQuality,
     Item::EndSeedDetail,
     Item::EndIslandsFine,
@@ -158,19 +160,7 @@ struct Choice {
     default: u8,
 }
 
-static CHOICES: [Choice; 3] = [
-    Choice {
-        item: Item::EndReach,
-        key: "endReach",
-        label: "handy.end_reach",
-        value: &h::END_REACH,
-        steps: &[
-            (4, "4", "handy.value.x4"),
-            (8, "8", "handy.value.x8"),
-            (0, "max", "handy.value.whole_end"),
-        ],
-        default: 4,
-    },
+static CHOICES: [Choice; 2] = [
     Choice {
         item: Item::EndQuality,
         key: "endQuality",
@@ -240,10 +230,18 @@ impl Store for Settings {
         "sunrise-handy.txt"
     }
     fn owns(&self, key: &str) -> bool {
-        SWITCHES.iter().any(|s| s.key == key) || CHOICES.iter().any(|c| c.key == key)
+        // `endReach` (multiples) gave way to `endReachChunks`: an old line is read and dropped.
+        SWITCHES.iter().any(|s| s.key == key)
+            || CHOICES.iter().any(|c| c.key == key)
+            || key == REACH_KEY
+            || key == "endReach"
     }
     fn load(&self, key: &str, value: &str) {
-        if let Some(s) = SWITCHES.iter().find(|s| s.key == key) {
+        if key == REACH_KEY {
+            if let Ok(chunks) = value.trim().parse::<u32>() {
+                set_reach(chunks);
+            }
+        } else if let Some(s) = SWITCHES.iter().find(|s| s.key == key) {
             match value {
                 "true" => h::set(s.flag, true),
                 "false" => h::set(s.flag, false),
@@ -262,10 +260,69 @@ impl Store for Settings {
         for c in &CHOICES {
             line(c.key, c.steps[c.index()].1);
         }
+        line(REACH_KEY, &reach().to_string());
     }
     fn is_default(&self) -> bool {
         SWITCHES.iter().all(|s| h::on(s.flag) == s.default)
             && CHOICES.iter().all(|c| h::get(c.value) == c.default)
+            && reach() == REACH_DEFAULT
+    }
+}
+
+/// End Reach in `sunrise-handy.txt`, and its default (32,768 blocks).
+const REACH_KEY: &str = "endReachChunks";
+const REACH_DEFAULT: u32 = 2048;
+
+fn reach() -> u32 {
+    h::END_REACH_CHUNKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+fn set_reach(chunks: u32) {
+    let max = sunrise_level::lod_data::MAX_CHUNKS;
+    h::END_REACH_CHUNKS.store(
+        chunks.clamp(h::END_REACH_MIN, max),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+/// The slider runs on a log scale from `END_REACH_MIN` to `MAX_CHUNKS`: every number between.
+fn reach_position() -> f32 {
+    let span = (sunrise_level::lod_data::MAX_CHUNKS as f32 / h::END_REACH_MIN as f32).ln();
+    ((reach() as f32 / h::END_REACH_MIN as f32).ln() / span).clamp(0.0, 1.0)
+}
+fn reach_from(position: f32) -> u32 {
+    let span = sunrise_level::lod_data::MAX_CHUNKS as f32 / h::END_REACH_MIN as f32;
+    (h::END_REACH_MIN as f32 * span.powf(position.clamp(0.0, 1.0))).round() as u32
+}
+/// `n` to two significant figures: 1337 becomes 1300, 8192 becomes 8200 (then the most).
+fn rounded(n: u32) -> u32 {
+    let mut step = 1;
+    while n / step >= 100 {
+        step *= 10;
+    }
+    ((n + step / 2) / step) * step
+}
+/// `n` with dots between thousands: 13.176.794.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+/// About how many chunks End Reach shows (a circle of that radius), in words: 13,2 Millionen.
+fn chunks_in_reach(radius: u32) -> String {
+    let n = std::f64::consts::PI * f64::from(radius) * f64::from(radius);
+    if n >= 1e9 {
+        format!("{:.1} Milliarden", n / 1e9).replace('.', ",")
+    } else if n >= 1e6 {
+        format!("{:.1} Millionen", n / 1e6).replace('.', ",")
+    } else if n >= 1e3 {
+        format!("{:.0} Tausend", n / 1e3)
+    } else {
+        format!("{n:.0}")
     }
 }
 
@@ -311,6 +368,16 @@ impl Page for HandyPage {
                     "Far store / Fernsicht-Speicher: {}",
                     megabytes(h::FAR_STORE_BYTES.load(std::sync::atomic::Ordering::Relaxed))
                 )),
+                Item::EndReach => Row::Slider {
+                    label: "handy.end_reach",
+                    value: reach_position(),
+                    text: Label::Value(format!(
+                        "{} Chunks ({} Blöcke)",
+                        grouped(u64::from(reach())),
+                        grouped(u64::from(reach()) * 16)
+                    )),
+                },
+                Item::EndReachRound => Row::button("handy.end_reach.round"),
                 Item::Delete => Row::button(if delete_asked() {
                     "handy.far_store.confirm"
                 } else {
@@ -336,6 +403,18 @@ impl Page for HandyPage {
         let Some(&item) = ITEMS.get(row) else {
             return;
         };
+        if item == Item::EndReach {
+            if let Act::Slide(position) = act {
+                set_reach(reach_from(position));
+            }
+            return;
+        }
+        if item == Item::EndReachRound {
+            if matches!(act, Act::Press | Act::PressBack) {
+                set_reach(rounded(reach()));
+            }
+            return;
+        }
         let back = matches!(act, Act::PressBack);
         if !matches!(act, Act::Press | Act::PressBack) {
             return;
@@ -356,7 +435,13 @@ impl Page for HandyPage {
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
         let key = match ITEMS.get(row)? {
-            Item::EndReach => "handy.end_reach.about",
+            Item::EndReach | Item::EndReachRound => {
+                return Some(Label::Value(format!(
+                    "Bis {} Blöcke um die Hauptinsel: etwa {} Chunks. Weniger = schneller, mehr = weiter.",
+                    grouped(u64::from(reach()) * 16),
+                    chunks_in_reach(reach())
+                )));
+            }
             Item::EndQuality => "handy.end_quality.about",
             Item::EndSeedDetail => "handy.end_seed_detail.about",
             Item::EndIslandsFine => "handy.end_islands_fine.about",
@@ -382,7 +467,8 @@ const DE_DE: &str = r#"{
   "handy.head.far": "Fernsicht und Leistung",
   "handy.head.status": "Stand",
   "handy.end_reach": "End-Reichweite",
-  "handy.end_reach.about": "Wie weit man im End sieht, als Vielfaches der LOD-Distanz. Ganzes End: bis 131.072 Blöcke in jede Richtung (so weit, wie vorgerendert ist).",
+  "handy.end_reach.about": "Wie weit man im End sieht, in Chunks. Bis 131.072 Blöcke in jede Richtung.",
+  "handy.end_reach.round": "End-Reichweite runden",
   "handy.end_quality": "End-Qualität",
   "handy.end_quality.about": "Wie fein die Fernsicht im End ist. Extrem: viel feiner und mit allen Details aus dem Seed. Auto hält die Grafikkarte bei etwa 12 ms und dreht runter, wenn das Handy warm wird.",
   "handy.end_seed_detail": "End-Details aus dem Seed",
@@ -425,7 +511,8 @@ const EN_US: &str = r#"{
   "handy.head.far": "Far terrain and performance",
   "handy.head.status": "Status",
   "handy.end_reach": "End Reach",
-  "handy.end_reach.about": "How far you see in the End, as a multiple of LOD Distance. Whole End: up to 131,072 blocks each way (as far as it was pre-rendered).",
+  "handy.end_reach.about": "How far you see in the End, in chunks. Up to 131,072 blocks each way.",
+  "handy.end_reach.round": "Round End Reach",
   "handy.end_quality": "End Quality",
   "handy.end_quality.about": "How fine far terrain is in the End. Extreme: much finer, with every detail from the seed. Auto keeps the GPU near 12 ms and steps down when the phone gets warm.",
   "handy.end_seed_detail": "End Detail from the Seed",
@@ -474,9 +561,11 @@ mod tests {
         PAGE.rows(&mut rows);
         assert_eq!(rows.len(), ITEMS.len());
         assert!(SETTINGS.is_default());
-        SETTINGS.load("endReach", "max");
-        assert_eq!(h::get(&h::END_REACH), 0);
-        SETTINGS.load("endReach", "4");
+        SETTINGS.load("endReachChunks", "1337");
+        assert_eq!(reach(), 1337);
+        assert_eq!(rounded(1337), 1300);
+        SETTINGS.load("endReachChunks", "2048");
         assert!(SETTINGS.is_default());
+        assert_eq!(reach_from(reach_position()), 2048);
     }
 }

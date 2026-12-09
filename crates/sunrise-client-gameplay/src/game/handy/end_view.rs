@@ -11,10 +11,8 @@ pub(in crate::game) fn distance(distance: u32, end: bool) -> u32 {
     if !end || distance == 0 {
         return distance;
     }
-    match h::get(&h::END_REACH) {
-        0 => sunrise_client::lod::MAX_CHUNKS,
-        scale => distance
-            .saturating_mul(u32::from(scale))
-            .min(sunrise_client::lod::MAX_CHUNKS),
-    }
+    // The Handy page's End Reach, in chunks, whatever the slider says elsewhere.
+    h::END_REACH_CHUNKS
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .clamp(h::END_REACH_MIN, sunrise_client::lod::MAX_CHUNKS)
 }
