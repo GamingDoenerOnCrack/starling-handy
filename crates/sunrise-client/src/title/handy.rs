@@ -14,7 +14,8 @@ const CANCEL: u8 = 184;
 /// The mode switch: everything, or far terrain only.
 const MODE: u8 = 185;
 /// The radius row: blocks around the spawn (everything) or around 0, 0 (far terrain only).
-const RADII: [(u8, u32, u32); 3] = [(181, 1000, 8000), (182, 2500, 16000), (183, 5000, 32000)];
+/// Far terrain only: 0 is endless (until stopped).
+const RADII: [(u8, u32, u32); 3] = [(181, 1000, 8000), (182, 2500, 32000), (183, 5000, 0)];
 
 /// The bottom row shows the radius choice. One title screen per process, so a flag will do.
 static CHOOSING: AtomicBool = AtomicBool::new(false);
@@ -43,7 +44,11 @@ pub(super) fn select_buttons(buttons: &mut [Button], can_play: bool) {
     let far_only = FAR_ONLY.load(Ordering::Relaxed);
     let radius = |i: usize| {
         let (_, all, far) = RADII[i];
-        (if far_only { far } else { all }).to_string()
+        match (far_only, far) {
+            (true, 0) => "Endlos".to_owned(),
+            (true, far) => far.to_string(),
+            (false, _) => all.to_string(),
+        }
     };
     for b in buttons.iter_mut() {
         match (b.id, choosing) {

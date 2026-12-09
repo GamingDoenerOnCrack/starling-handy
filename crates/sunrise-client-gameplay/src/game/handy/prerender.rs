@@ -148,6 +148,32 @@ fn progress(status: &str) -> Option<(String, f32)> {
     Some((line, percent / 100.0))
 }
 
+/// The reason the run holds the app in the foreground (`platform::keep_working`).
+const SWEEP_REASON: &str = "handy-sweep";
+/// An endless far terrain run's bar is full at far terrain's reach (blocks).
+const FULL_REACH: f32 = 131_072.0;
+
+/// `n` with dots between thousands: 12.566.345.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn gigabytes(bytes: u64) -> String {
+    if bytes == u64::MAX {
+        "?".to_owned()
+    } else {
+        format!("{:.0} GB", bytes as f64 / 1e9)
+    }
+}
+
 fn minutes(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}", s / 60, s % 60)
@@ -254,7 +280,7 @@ impl crate::game::ClientGame<'_> {
         centered(&mut hud, &detail, middle - 28.0, u32::MAX);
         centered(
             &mut hud,
-            "Zurück-Geste: abbrechen (Fertiges bleibt gespeichert)",
+            "STOPP: Zurück-Geste. Alles Fertige bleibt gespeichert.",
             middle + 30.0,
             sunrise_client::hud::rgba(160, 160, 160, 255),
         );
@@ -309,6 +335,12 @@ impl crate::game::ClientGame<'_> {
                         let dimension = sunrise_sim::save::handy_lod::sweep_dimension()
                             .unwrap_or_default();
                         log::info!("Handy: Fernsicht-Lauf {dimension}, Radius {}", r.radius);
+                        // Running with the screen off or another app in front, all night too.
+                        sunrise_client::platform::keep_working(
+                            SWEEP_REASON,
+                            "Fernsicht wird vorgerendert",
+                            true,
+                        );
                         r.title = format!("Fernsicht vorrendern ({dimension})");
                         r.phase = Phase::Running;
                     } else if now.duration_since(since) >= SETTLE * 10 {
@@ -334,21 +366,37 @@ impl crate::game::ClientGame<'_> {
                     match sunrise_sim::save::handy_lod::sweep_progress() {
                         Some(p) if p.finished => {
                             sunrise_sim::save::handy_lod::sweep_clear();
+                            sunrise_client::platform::keep_working(SWEEP_REASON, "", false);
                             r.phase = Phase::Done(now);
-                            r.title = "Vorrendern fertig".into();
+                            r.title = if p.out_of_space {
+                                "Gestoppt: Speicher fast voll".into()
+                            } else {
+                                "Vorrendern fertig".into()
+                            };
                             r.detail = format!(
                                 "in {} Min., Fernsicht wird gespeichert",
                                 minutes(now.duration_since(r.began))
                             );
                             r.fraction = 1.0;
                         }
+                        Some(p) if p.total == 0 => {
+                            // Endless: how far out, how much is new, and the storage left.
+                            r.detail = format!(
+                                "Radius {} Blöcke, {} neue Chunks, {:.0}/s, frei {}",
+                                grouped(p.radius as usize),
+                                grouped(p.new),
+                                p.per_second,
+                                gigabytes(p.free_bytes)
+                            );
+                            r.fraction = (p.radius as f32 / FULL_REACH).min(1.0);
+                        }
                         Some(p) => {
                             let left = p.total.saturating_sub(p.done) as f32
                                 / p.per_second.max(0.1);
                             r.detail = format!(
                                 "{} von {} Chunks, {:.0} Chunks/s, {} übrig",
-                                p.done,
-                                p.total,
+                                grouped(p.done),
+                                grouped(p.total),
                                 p.per_second,
                                 minutes(Duration::from_secs_f32(left.min(1e6)))
                             );
@@ -441,6 +489,7 @@ impl crate::game::ClientGame<'_> {
             drop(guard);
             if let Some(r) = r {
                 log::warn!("Handy: Vorrendern beendet: {why}");
+                sunrise_client::platform::keep_working(SWEEP_REASON, "", false);
                 if r.far_only {
                     sunrise_sim::save::handy_lod::sweep_cancel();
                 }

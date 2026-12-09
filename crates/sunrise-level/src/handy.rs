@@ -17,7 +17,7 @@ const R: Ordering = Ordering::Relaxed;
 // ---- The Handy page's switches ----
 
 /// How far the End's far terrain reaches, as a multiple of the LOD Distance slider: 4 or 8, or 0
-/// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 32,768 blocks).
+/// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 131,072 blocks).
 pub static END_REACH: AtomicU8 = AtomicU8::new(4);
 /// The End's far terrain detail: 0 Normal, 1 High, 2 Ultra, 4 Extreme, 3 Auto (held near
 /// `AUTO_TARGET_MS`). Extreme also generates the End's far chunks in full (`detail_level`).

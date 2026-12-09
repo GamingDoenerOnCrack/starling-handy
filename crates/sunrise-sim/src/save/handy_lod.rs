@@ -44,9 +44,9 @@ use sunrise_level::lod_data::{Column, Span, Spans};
 /// Cells a page side: a level-0 page is one region file.
 const PAGE: i32 = 32;
 const CELLS: usize = (PAGE * PAGE) as usize;
-/// Levels 0..LEVELS: cells of one chunk up to 128 (2048 blocks, the coarsest far cells since
-/// the fork's level 11, `lod_data::MAX_LEVEL`).
-const LEVELS: u32 = 8;
+/// Levels 0..LEVELS: cells of one chunk up to 512 (8,192 blocks, the coarsest far cells since
+/// the fork's level 13, `lod_data::MAX_LEVEL`).
+const LEVELS: u32 = 10;
 /// How long a region file must stay unchanged before its page is built: pregeneration writes a
 /// region for a minute or so while its band passes.
 const SETTLE: Duration = Duration::from_secs(15);
@@ -354,14 +354,25 @@ pub(super) fn offer<G: ChunkGenerator>(generator: &Arc<Persistent<G>>) {
     *lock(&FACTORY) = Some((generator.save.root.clone(), factory));
 }
 
-/// A sweep's progress: chunks done and in all, chunks a second, and whether it ended.
+/// A sweep's progress: chunks done and in all (0 for an endless one), chunks newly decorated
+/// and their rate, how far out it is (blocks), the storage left, and whether it ended.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sweep {
     pub done: usize,
     pub total: usize,
+    pub new: usize,
     pub per_second: f32,
+    pub radius: u32,
+    pub free_bytes: u64,
     pub finished: bool,
+    /// It stopped because storage ran low (`SWEEP_FREE_MIN`).
+    pub out_of_space: bool,
 }
+
+/// An endless sweep stops when the phone has less than this free.
+const SWEEP_FREE_MIN: u64 = 4_000_000_000;
+/// Blocks to the world border: an endless sweep ends there.
+const WORLD_BORDER: i32 = 29_999_984;
 
 static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
 static SWEEP_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -392,18 +403,34 @@ pub fn sweep_start(radius: u32) -> bool {
     if sweep.is_some_and(|s| !s.finished) {
         return false;
     }
-    let r = (radius as i32 / 16).max(1);
-    let mut chunks: Vec<(i32, i32)> = (-r..=r)
-        .flat_map(|z| (-r..=r).map(move |x| (x, z)))
-        .filter(|&(x, z)| i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z) <= i64::from(r) * i64::from(r))
-        .collect();
-    // Nearest first, a decoration batch (8 x 8 chunks) together.
-    chunks.sort_by_key(|&(x, z)| {
-        let (bx, bz) = (x.div_euclid(8), z.div_euclid(8));
-        (i64::from(bx) * i64::from(bx) + i64::from(bz) * i64::from(bz), bx, bz, z, x)
-    });
+    // Radius 0: endless, ring after ring of decoration batches until stopped, storage runs low
+    // or the world border.
+    let chunks: Box<dyn Iterator<Item = (i32, i32)> + Send> = if radius == 0 {
+        Box::new(rings())
+    } else {
+        let r = (radius as i32 / 16).max(1);
+        let mut chunks: Vec<(i32, i32)> = (-r..=r)
+            .flat_map(|z| (-r..=r).map(move |x| (x, z)))
+            .filter(|&(x, z)| {
+                i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z)
+                    <= i64::from(r) * i64::from(r)
+            })
+            .collect();
+        // Nearest first, a decoration batch (8 x 8 chunks) together.
+        chunks.sort_by_key(|&(x, z)| {
+            let (bx, bz) = (x.div_euclid(8), z.div_euclid(8));
+            (i64::from(bx) * i64::from(bx) + i64::from(bz) * i64::from(bz), bx, bz, z, x)
+        });
+        Box::new(chunks.into_iter())
+    };
+    let total = if radius == 0 {
+        0
+    } else {
+        let r = f64::from(radius) / 16.0;
+        (std::f64::consts::PI * r * r) as usize
+    };
     *sweep = Some(Sweep {
-        total: chunks.len(),
+        total,
         ..Sweep::default()
     });
     drop(sweep);
@@ -436,7 +463,31 @@ pub(super) fn in_sweep() -> bool {
     SWEEPING.with(std::cell::Cell::get)
 }
 
-fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
+/// Every chunk ring after ring of 8 x 8 batches around 0, 0 (square rings), out to the world
+/// border.
+fn rings() -> impl Iterator<Item = (i32, i32)> + Send {
+    (0..=WORLD_BORDER / 128).flat_map(|ring| {
+        let edge: Vec<(i32, i32)> = if ring == 0 {
+            vec![(0, 0), (-1, 0), (0, -1), (-1, -1)]
+        } else {
+            let (lo, hi) = (-ring - 1, ring);
+            (lo..=hi)
+                .flat_map(move |b| [(b, lo), (b, hi), (lo, b), (hi, b)])
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        edge.into_iter().flat_map(|(bx, bz)| {
+            (0..64).map(move |i| (bx * 8 + i % 8, bz * 8 + i / 8))
+        })
+    })
+}
+
+fn run_sweep(
+    factory: Factory,
+    root: PathBuf,
+    mut chunks: Box<dyn Iterator<Item = (i32, i32)> + Send>,
+) {
     SWEEPING.with(|s| s.set(true));
     let mut sampler = factory();
     let pyramid = lock(&PYRAMIDS).get(&root).cloned();
@@ -446,7 +497,9 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
     // Chunks skipped as known: they don't count toward the rate, or a sweep started again
     // showed tens of thousands a second and a few minutes left.
     let mut skipped = 0;
-    let mut next = 0;
+    let mut radius = 0;
+    let mut free = u64::MAX;
+    let mut looked_free: Option<Instant> = None;
     let mut pending: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
     let mut heard = Instant::now();
     let mut asked: Option<Instant> = None;
@@ -458,10 +511,25 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
         // step at a time, the threads waited for the step's slowest batch, and three of the
         // phone's eight cores idled. Chunks the pages hold already (saved, or an earlier sweep)
         // are skipped, so a sweep started again goes on where the last one stopped.
+        // The storage left, now and then: an endless sweep stops well before it runs out.
+        if looked_free.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            looked_free = Some(Instant::now());
+            free = fs4::available_space(&root).unwrap_or(u64::MAX);
+            if free < SWEEP_FREE_MIN {
+                log::warn!("Handy: Fernsicht-Lauf: Speicher fast voll, Stopp");
+                if let Some(s) = lock(&SWEEP).as_mut() {
+                    s.out_of_space = true;
+                    s.free_bytes = free;
+                }
+                return;
+            }
+        }
         let before = pending.len();
-        while pending.len() < SWEEP_WINDOW && next < chunks.len() {
-            let key = chunks[next];
-            next += 1;
+        while pending.len() < SWEEP_WINDOW {
+            let Some(key) = chunks.next() else {
+                break;
+            };
+            radius = radius.max(key.0.unsigned_abs().max(key.1.unsigned_abs()) * 16);
             if pyramid.as_ref().is_some_and(|p| known.holds(p, key)) {
                 done += 1;
                 skipped += 1;
@@ -496,7 +564,10 @@ fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
         }
         if let Some(s) = lock(&SWEEP).as_mut() {
             s.done = done;
+            s.new = done - skipped;
             s.per_second = (done - skipped) as f32 / began.elapsed().as_secs_f32().max(0.1);
+            s.radius = radius;
+            s.free_bytes = free;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1046,7 +1117,23 @@ fn named(
         .collect()
 }
 
+/// A page as written: deflated (pages and seeds of a whole End sweep would fill gigabytes),
+/// marked `PACKED` apart from the plain pages of earlier builds, which still read.
 fn encode(cells: &[Option<Column>], level: u32, key: [u32; 2]) -> Vec<u8> {
+    use std::io::Write as _;
+    let raw = encode_raw(cells, level, key);
+    let mut out = PACKED.to_vec();
+    let mut deflate = flate2::write::DeflateEncoder::new(&mut out, flate2::Compression::fast());
+    if deflate.write_all(&raw).is_err() || deflate.finish().is_err() {
+        return raw;
+    }
+    out
+}
+
+/// The mark of a deflated page.
+const PACKED: &[u8; 4] = b"HLZ1";
+
+fn encode_raw(cells: &[Option<Column>], level: u32, key: [u32; 2]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + cells.len() * 40);
     out.extend_from_slice(MAGIC);
     out.push(FORMAT);
@@ -1089,6 +1176,14 @@ impl<'a> Reader<'a> {
 }
 
 fn decode(bytes: &[u8], level: u32, key: [u32; 2]) -> Option<Page> {
+    if let Some(packed) = bytes.strip_prefix(PACKED) {
+        use std::io::Read as _;
+        let mut raw = Vec::with_capacity(packed.len() * 4);
+        flate2::read::DeflateDecoder::new(packed)
+            .read_to_end(&mut raw)
+            .ok()?;
+        return decode(&raw, level, key);
+    }
     let mut r = Reader { bytes, at: 0 };
     if r.take(4)? != MAGIC || r.take(1)? != [FORMAT] || r.take(1)? != [level as u8] {
         return None;
