@@ -129,7 +129,9 @@ impl ZoomAim {
 
 /// The coarsest tile level: `Plan` roots cover at most `MAX_CHUNKS` chunks
 /// around (a level-10 tile is 16,384 blocks wide).
-pub const MAX_LEVEL: u8 = 10;
+// Handy fork: one level more (32,768 blocks), so the End is seen whole from high above
+// (sunrise-level's handy.rs, `END_REACH`).
+pub const MAX_LEVEL: u8 = 11;
 /// The farthest `Plan` reaches, in chunks.
 pub const MAX_CHUNKS: u32 = 1 << MAX_LEVEL;
 

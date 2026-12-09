@@ -65,14 +65,17 @@ const MAX_REFRESHED: usize = 64;
 /// Fewer threads still raise the lows a little more, but the far build then
 /// takes much longer.
 fn sampling_threads(cores: usize) -> usize {
-    (cores / 4).clamp(1, 8)
+    // Handy fork: more with the Handy page's "More Cores for Far Terrain" (sunrise-level's handy.rs).
+    sunrise_level::handy::lod_threads((cores / 4).clamp(1, 8), cores)
 }
 /// Tile meshing has its own pool: the rest of half the cores after the
 /// samplers and one core for the far terrain worker itself.
 fn meshing_threads(cores: usize) -> usize {
-    (cores / 2)
+    let threads = (cores / 2)
         .saturating_sub(sampling_threads(cores) + 1)
-        .clamp(1, 16)
+        .clamp(1, 16);
+    // Handy fork: as `sampling_threads`.
+    sunrise_level::handy::lod_threads(threads, cores)
 }
 /// While the near terrain loads on a machine with four threads or fewer, far
 /// terrain starts one sample job at most this often and no detail: it would

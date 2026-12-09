@@ -44,8 +44,9 @@ use sunrise_level::lod_data::{Column, Span, Spans};
 /// Cells a page side: a level-0 page is one region file.
 const PAGE: i32 = 32;
 const CELLS: usize = (PAGE * PAGE) as usize;
-/// Levels 0..LEVELS: cells of one chunk up to 64 (1024 blocks, upstream's coarsest far cells).
-const LEVELS: u32 = 7;
+/// Levels 0..LEVELS: cells of one chunk up to 128 (2048 blocks, the coarsest far cells since
+/// the fork's level 11, `lod_data::MAX_LEVEL`).
+const LEVELS: u32 = 8;
 /// How long a region file must stay unchanged before its page is built: pregeneration writes a
 /// region for a minute or so while its band passes.
 const SETTLE: Duration = Duration::from_secs(15);
@@ -209,6 +210,45 @@ pub(super) fn apply<G>(
             *column = saved.clone();
         }
     }
+}
+
+/// `SavedLodSampler::grid`'s fast path: a tile of cells `stride` blocks wide (32 or more) whose
+/// every cell the pages hold, saved or seeded, comes from them whole, and the generator isn't
+/// asked at all. After a sweep ("Nur Fernsicht") that is all of its area: far terrain loads from
+/// the pages in a fraction of the time sampling took, at every join.
+pub(super) fn page_grid<G>(
+    generator: &Persistent<G>,
+    x: i32,
+    z: i32,
+    stride: i32,
+    side: usize,
+) -> Option<Vec<Column>> {
+    if !h::on(&h::FAR_SAVED) || stride < 32 || stride.count_ones() != 1 {
+        return None;
+    }
+    let level = stride.trailing_zeros() - 4;
+    if level >= LEVELS || x.rem_euclid(stride) != 0 || z.rem_euclid(stride) != 0 {
+        return None;
+    }
+    let pyramid = pyramid(generator);
+    let (cx0, cz0) = (x.div_euclid(stride), z.div_euclid(stride));
+    let mut columns = Vec::with_capacity(side * side);
+    let mut last: Option<((i32, i32), Arc<Page>)> = None;
+    for index in 0..side * side {
+        let (cx, cz) = (cx0 + (index % side) as i32, cz0 + (index / side) as i32);
+        let at = (cx.div_euclid(PAGE), cz.div_euclid(PAGE));
+        let page = match &last {
+            Some((key, page)) if *key == at => page.clone(),
+            _ => {
+                let page = pyramid.page(level, at.0, at.1)?;
+                last = Some((at, page.clone()));
+                page
+            }
+        };
+        let local = (cz.rem_euclid(PAGE) * PAGE + cx.rem_euclid(PAGE)) as usize;
+        columns.push(page.cells[local].clone()?);
+    }
+    Some(columns)
 }
 
 /// Blocks that neither block motion nor are fluids, which saved far terrain keeps all the same:

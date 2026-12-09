@@ -51,8 +51,8 @@ const BATTERY_FPS: u32 = 40;
 /// The far plane reaches this far past far terrain's reach (its tiles' corners, the camera's
 /// height).
 const DEPTH_MARGIN: f32 = 1.5;
-const HAZE_START: f32 = 0.2;
-const HAZE_END: f32 = 1.1;
+const HAZE_START: f32 = 0.5;
+const HAZE_END: f32 = 1.4;
 
 struct State {
     gpu: f32,

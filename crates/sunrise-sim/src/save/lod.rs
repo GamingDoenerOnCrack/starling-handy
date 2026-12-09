@@ -113,16 +113,21 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
     ) -> Vec<sunrise_level::lod_data::Column> {
         let approximate = self.approximate;
         // Handy fork: the End is sampled exactly (Reduced/Mobile's coarse band search misses
-        // floating islands) and never baked, wide cells as the union of four samples
-        // (save/handy_lod.rs).
+        // floating islands), wide cells as the union of four samples (save/handy_lod.rs).
         let end = super::handy_lod::is_end(&self.generator);
         let end_fine = end && super::handy_lod::end_fine(&self.generator, stride);
-        let baked = (self.bake.as_ref())
-            .filter(|_| !end)
-            .and_then(|b| b.grid(approximate, [x, z], stride, side));
+        // Handy fork: a tile the far terrain pages hold whole comes from them alone, without
+        // sampling (save/handy_lod.rs).
+        if let Some(columns) = super::handy_lod::page_grid(&self.generator, x, z, stride, side) {
+            return columns;
+        }
+        // The End's exact samples are baked apart from Reduced/Mobile's approximate ones, which
+        // missed its islands.
+        let bake_key = approximate && !end;
+        let baked = (self.bake.as_ref()).and_then(|b| b.grid(bake_key, [x, z], stride, side));
         let mut columns = baked.unwrap_or_else(|| {
             if end {
-                return super::handy_lod::end_grid(
+                let columns = super::handy_lod::end_grid(
                     &mut *self.inner,
                     approximate,
                     end_fine,
@@ -130,6 +135,10 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
                     stride,
                     side,
                 );
+                if let Some(bake) = &self.bake {
+                    bake.put_grid(bake_key, [x, z], stride, side, &columns);
+                }
+                return columns;
             }
             let columns = self.inner.grid(x, z, stride, side);
             if let Some(bake) = &self.bake {

@@ -14,8 +14,10 @@ use winit::keyboard::KeyCode;
 
 /// Holding the zoom key: at least this much.
 const HOLD: f32 = 4.0;
-/// The most a pinch zooms.
-const MAX: f32 = 10.0;
+/// The most a pinch zooms: from 8,000 blocks up, an End island fills the view.
+const MAX: f32 = 64.0;
+/// A pinch's zoom grows with the fingers' spread to this power: two pinches reach `MAX`.
+const PINCH_POWER: f32 = 1.6;
 /// A pinch let go below this snaps back to no zoom.
 const SNAP: f32 = 1.15;
 /// How fast the view eases to the zoom: the share of the way left after a second.
@@ -84,9 +86,6 @@ pub(in crate::game) fn zooming() -> bool {
 /// long it stays after the zoom ends.
 const AIM_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 const AIM_KEEP: std::time::Duration = std::time::Duration::from_millis(800);
-/// From this much extra far terrain detail (`sunrise_level::handy::FINER`, High and up in the
-/// End) a zoom asks for nothing more: far terrain is fine enough, and each plan costs a frame.
-const AIM_NOT_FROM: u8 = 6;
 
 struct Aim {
     wanted: Option<sunrise_client::lod::ZoomAim>,
@@ -99,13 +98,10 @@ static AIM: Mutex<Option<Aim>> = Mutex::new(None);
 /// the zoom easing in (its cone follows the field of view), and each change planned far terrain
 /// again on the render thread, a 200 ms hitch at every zoom with many far tiles. The aim far
 /// terrain gets now changes only once the wanted one stayed the same for `AIM_SETTLE`, and stays
-/// `AIM_KEEP` after the zoom ends; none at all while far terrain is fine already.
+/// `AIM_KEEP` after the zoom ends.
 pub(in crate::game) fn settle_aim(
     wanted: Option<sunrise_client::lod::ZoomAim>,
 ) -> Option<sunrise_client::lod::ZoomAim> {
-    if sunrise_level::handy::get(&sunrise_level::handy::FINER) >= AIM_NOT_FROM {
-        return None;
-    }
     let now = Instant::now();
     let mut guard = AIM.lock().unwrap_or_else(|e| e.into_inner());
     let aim = guard.get_or_insert_with(|| Aim {
@@ -200,7 +196,8 @@ impl crate::game::ClientGame<'_> {
                     if pinch.fingers.len() == 2 {
                         let mut at = pinch.fingers.values();
                         let (a, b) = (*at.next().unwrap(), *at.next().unwrap());
-                        let zoom = pinch.start_zoom * distance(a, b) / pinch.start_distance;
+                        let spread = distance(a, b) / pinch.start_distance;
+                        let zoom = pinch.start_zoom * spread.powf(PINCH_POWER);
                         s.pinch = zoom.clamp(1.0, MAX);
                     }
                     return true;

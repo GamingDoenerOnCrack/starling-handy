@@ -17,7 +17,7 @@ const R: Ordering = Ordering::Relaxed;
 // ---- The Handy page's switches ----
 
 /// How far the End's far terrain reaches, as a multiple of the LOD Distance slider: 4 or 8, or 0
-/// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 16,384 blocks).
+/// for as far as far terrain plans (`lod_data::MAX_CHUNKS`, 32,768 blocks).
 pub static END_REACH: AtomicU8 = AtomicU8::new(4);
 /// The End's far terrain detail: 0 Normal, 1 High, 2 Ultra, 4 Extreme, 3 Auto (held near
 /// `AUTO_TARGET_MS`). Extreme also generates the End's far chunks in full (`detail_level`).
@@ -27,7 +27,8 @@ pub static FOCUS: AtomicBool = AtomicBool::new(false);
 /// Standing still a moment (or zooming) makes far terrain finer, until the player moves again.
 pub static LOOKOUT: AtomicBool = AtomicBool::new(false);
 /// How much finer a zoom may make far terrain where it looks (`lod_data::ZoomAim`): 3 is
-/// Sunrise's own cap (`MAX_ZOOM_BOOST`), up to 5.
+/// Sunrise's own cap (`MAX_ZOOM_BOOST`), up to `ZOOM_BOOST_MAX` for the fork's 64x zoom. The cone
+/// narrows as the zoom grows, so the extra tiles stay about as many as the boost, not its square.
 pub static ZOOM_BOOST: AtomicU8 = AtomicU8::new(3);
 /// Far terrain from the world's saved chunks at every distance (sunrise-sim's `handy_lod.rs`).
 pub static FAR_SAVED: AtomicBool = AtomicBool::new(true);
@@ -42,7 +43,9 @@ pub static END_ISLANDS_FINE: AtomicBool = AtomicBool::new(true);
 pub static HAZE: AtomicBool = AtomicBool::new(false);
 /// Battery mode: 40 frames a second at most, and far terrain a step coarser.
 pub static BATTERY: AtomicBool = AtomicBool::new(false);
-/// More far decoration threads while the player stands still (`decoration_threads`).
+/// More cores for far terrain: more far decoration threads while the player stands still
+/// (`decoration_threads`), and more sampling and meshing threads from the next world on
+/// (`lod_threads`), so far terrain loads faster.
 pub static DECORATION_BOOST: AtomicBool = AtomicBool::new(false);
 /// New far terrain pages reach far terrain a few at a time, not all in one frame.
 pub static GENTLE_REFRESH: AtomicBool = AtomicBool::new(true);
@@ -142,8 +145,10 @@ pub fn in_focus(yaw: i32, dx: f64, dz: f64, radius: f64) -> bool {
 
 /// How much finer a zoom may make far terrain (`ZoomAim`), `cap` Sunrise's own.
 pub fn zoom_boost_cap(cap: i32) -> i32 {
-    i32::from(ZOOM_BOOST.load(R)).clamp(cap, 5)
+    i32::from(ZOOM_BOOST.load(R)).clamp(cap, ZOOM_BOOST_MAX)
 }
+/// The most the Handy page lets a zoom boost far terrain.
+pub const ZOOM_BOOST_MAX: i32 = 32;
 
 /// The coarsest far tile level whose chunks are generated in full, Sunrise's `default` but in the
 /// End with `END_SEED_DETAIL`.
@@ -170,6 +175,17 @@ pub fn decoration_active(default: usize, threads: usize) -> usize {
         default
     };
     active.min(threads)
+}
+
+/// Far terrain's sampling or meshing threads, `default` Sunrise's count for `cores`: with
+/// `DECORATION_BOOST`, a third of the cores each (Sunrise keeps them under half together, for
+/// the frame's sake; a phone's 60 fps leave room).
+pub fn lod_threads(default: usize, cores: usize) -> usize {
+    if DECORATION_BOOST.load(R) {
+        default.max(cores / 3).max(1)
+    } else {
+        default
+    }
 }
 
 /// Far decoration threads to start, `default` Sunrise's count for `cores`: enough for a sweep.
