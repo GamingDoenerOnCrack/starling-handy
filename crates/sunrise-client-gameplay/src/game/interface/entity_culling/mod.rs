@@ -232,6 +232,8 @@ impl crate::game::ClientGame<'_> {
             self.effective_render_distance(),
             self.client.settings.entity_distance,
         )
+        // Handy fork: farther while zoomed, so a zoom shows them from high up (game/handy/zoom.rs).
+        * crate::game::client_side::handy_zoom::entity_range_scale()
     }
 }
 
@@ -246,6 +248,11 @@ impl crate::game::ClientGame<'_> {
     ) -> bool {
         let block = position.floor().as_ivec3().to_array();
         if !self.common.world.shape.contains_y(block[1]) {
+            return true;
+        }
+        // Handy fork: zoomed from high up, the ground's sections are far terrain's, never
+        // compiled near ones; the entities on them show all the same (game/handy/zoom.rs).
+        if crate::game::client_side::handy_zoom::zooming() {
             return true;
         }
         self.client.renderer.0.as_ref().is_none_or(|renderer| {

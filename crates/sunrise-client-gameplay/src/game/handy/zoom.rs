@@ -14,10 +14,12 @@ use winit::keyboard::KeyCode;
 
 /// Holding the zoom key: at least this much.
 const HOLD: f32 = 4.0;
-/// The most a pinch zooms: from 8,000 blocks up, an End island fills the view.
-const MAX: f32 = 64.0;
-/// A pinch's zoom grows with the fingers' spread to this power: two pinches reach `MAX`.
-const PINCH_POWER: f32 = 1.6;
+/// The most a pinch zooms: from 50,000 blocks up, the Endermen on the main island show.
+const MAX: f32 = 512.0;
+/// A pinch's zoom grows with the fingers' spread to this power: three pinches reach `MAX`.
+const PINCH_POWER: f32 = 2.0;
+/// The narrowest field of view the zoom gives (degrees): `MAX` of a Quake Pro view.
+const MIN_FOV: f32 = 0.1;
 /// A pinch let go below this snaps back to no zoom.
 const SNAP: f32 = 1.15;
 /// How fast the view eases to the zoom: the share of the way left after a second.
@@ -80,6 +82,13 @@ pub(in crate::game) fn turn_scale() -> f32 {
 /// Whether the view is zoomed in at all.
 pub(in crate::game) fn zooming() -> bool {
     state().shown > 1.01
+}
+
+/// How much farther entities are drawn while zoomed (`view_scale`): twice the magnification, so
+/// a zoomed Enderman shows as far as it would at twice its size on screen.
+pub(in crate::game) fn entity_range_scale() -> f64 {
+    let shown = f64::from(state().shown);
+    if shown > 1.01 { shown * 2.0 } else { 1.0 }
 }
 
 /// How long a zoom's far terrain aim must stay the same before far terrain plans for it, and how
@@ -206,7 +215,7 @@ impl crate::game::ClientGame<'_> {
         if (s.shown - target).abs() < 0.001 {
             s.shown = target;
         }
-        (degrees / s.shown.max(1.0)).clamp(1.0, 179.0)
+        (degrees / s.shown.max(1.0)).clamp(MIN_FOV, 179.0)
     }
 
     /// Two fingers on the right half of the screen pinch the zoom. True when the touch is the

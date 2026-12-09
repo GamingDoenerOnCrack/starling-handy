@@ -162,7 +162,7 @@ impl crate::game::ClientGame<'_> {
             1 => HIGH,
             2 => ULTRA,
             3 => s.auto,
-            h::EXTREME => EXTREME,
+            h::EXTREME | h::MAXIMUM => EXTREME,
             _ => 0,
         };
 
@@ -196,9 +196,21 @@ impl crate::game::ClientGame<'_> {
         let battery = h::on(&h::BATTERY);
         let finer = if end { end_finer } else { 0 }.saturating_add(lookout);
         h::put(&h::FINER, finer);
+        // Maximum: single blocks out to its radius (the End Reach, at most `MAXIMUM_CHUNKS`).
+        let full = if end && quality == h::MAXIMUM {
+            h::END_REACH_CHUNKS
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .min(h::MAXIMUM_CHUNKS)
+                * 16
+        } else {
+            0
+        };
+        h::FULL_RADIUS.store(full, std::sync::atomic::Ordering::Relaxed);
         // The tile budget: any quality, Extreme too, is turned down while far terrain plans more
         // tiles than the phone lists in a frame, and back up once there is room again.
-        if now.duration_since(s.budget_looked) >= Duration::from_millis(500) {
+        if !h::on(&h::HOLD_FPS) {
+            s.budget_cut = 0;
+        } else if now.duration_since(s.budget_looked) >= Duration::from_millis(500) {
             s.budget_looked = now;
             let planned = self.client.lod.0.as_ref().map_or(0, |lod| lod.progress().0);
             let since = now.duration_since(s.budget_changed);

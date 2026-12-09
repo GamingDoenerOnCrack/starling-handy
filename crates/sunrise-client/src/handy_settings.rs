@@ -40,6 +40,7 @@ enum Item {
     FarSaved,
     GentleRefresh,
     DecorationBoost,
+    HoldFps,
     Battery,
     HeadStatus,
     Status,
@@ -47,7 +48,7 @@ enum Item {
     Delete,
 }
 
-const ITEMS: [Item; 20] = [
+const ITEMS: [Item; 21] = [
     Item::HeadEnd,
     Item::EndReach,
     Item::EndReachRound,
@@ -63,6 +64,7 @@ const ITEMS: [Item; 20] = [
     Item::FarSaved,
     Item::GentleRefresh,
     Item::DecorationBoost,
+    Item::HoldFps,
     Item::Battery,
     Item::HeadStatus,
     Item::Status,
@@ -79,7 +81,14 @@ struct Switch {
     default: bool,
 }
 
-static SWITCHES: [Switch; 9] = [
+static SWITCHES: [Switch; 10] = [
+    Switch {
+        item: Item::HoldFps,
+        key: "holdFps",
+        label: "handy.hold_fps",
+        flag: &h::HOLD_FPS,
+        default: false,
+    },
     Switch {
         item: Item::EndSeedDetail,
         key: "endSeedDetail",
@@ -171,6 +180,7 @@ static CHOICES: [Choice; 2] = [
             (1, "high", "handy.value.high"),
             (2, "ultra", "handy.value.ultra"),
             (4, "extreme", "handy.value.extreme"),
+            (5, "maximum", "handy.value.maximum"),
             (3, "auto", "handy.value.auto"),
         ],
         default: 0,
@@ -452,6 +462,7 @@ impl Page for HandyPage {
             Item::FarSaved => "handy.far_saved.about",
             Item::GentleRefresh => "handy.gentle_refresh.about",
             Item::DecorationBoost => "handy.decoration_boost.about",
+            Item::HoldFps => "handy.hold_fps.about",
             Item::Battery => "handy.battery.about",
             Item::Store | Item::Delete => "handy.far_store.about",
             _ => return None,
@@ -470,7 +481,7 @@ const DE_DE: &str = r#"{
   "handy.end_reach.about": "Wie weit man im End sieht, in Chunks. Bis 131.072 Blöcke in jede Richtung.",
   "handy.end_reach.round": "End-Reichweite runden",
   "handy.end_quality": "End-Qualität",
-  "handy.end_quality.about": "Wie fein die Fernsicht im End ist. Extrem: viel feiner und mit allen Details aus dem Seed. Auto hält die Grafikkarte bei etwa 12 ms und dreht runter, wenn das Handy warm wird.",
+  "handy.end_quality.about": "Wie fein die Fernsicht im End ist. Extrem: viel feiner und mit allen Details aus dem Seed. Maximum: alles bis 80 Chunks (bzw. die End-Reichweite) in voller Auflösung, jeder Block, dahinter wie Extrem. Für überall perfekt die End-Reichweite auf höchstens 80 stellen. Auto hält die Grafikkarte bei etwa 12 ms und dreht runter, wenn das Handy warm wird.",
   "handy.end_seed_detail": "End-Details aus dem Seed",
   "handy.end_seed_detail.about": "Ferne End-Chunks werden mit Chorus, kleinen Inseln und Endstädten erzeugt und für später gemerkt. Kostet CPU.",
   "handy.end_islands_fine": "Kleine Inseln halten",
@@ -501,6 +512,9 @@ const DE_DE: &str = r#"{
   "handy.value.high": "Hoch",
   "handy.value.ultra": "Ultra",
   "handy.value.extreme": "Extrem",
+  "handy.value.maximum": "Maximum",
+  "handy.hold_fps": "60 fps halten",
+  "handy.hold_fps.about": "Plant die Fernsicht zu viele Kacheln, wird sie etwas gröber, bis die 60 fps wieder halten. Aus: immer die eingestellte Qualität.",
   "handy.value.auto": "Auto"
 }"#;
 
@@ -514,7 +528,7 @@ const EN_US: &str = r#"{
   "handy.end_reach.about": "How far you see in the End, in chunks. Up to 131,072 blocks each way.",
   "handy.end_reach.round": "Round End Reach",
   "handy.end_quality": "End Quality",
-  "handy.end_quality.about": "How fine far terrain is in the End. Extreme: much finer, with every detail from the seed. Auto keeps the GPU near 12 ms and steps down when the phone gets warm.",
+  "handy.end_quality.about": "How fine far terrain is in the End. Extreme: much finer, with every detail from the seed. Maximum: everything out to 80 chunks (or the End Reach) at full resolution, every block, Extreme beyond. For perfect everywhere set End Reach to 80 or less. Auto keeps the GPU near 12 ms and steps down when the phone gets warm.",
   "handy.end_seed_detail": "End Detail from the Seed",
   "handy.end_seed_detail.about": "Far End chunks are generated with chorus, small islands and End cities, and kept for later. Costs CPU.",
   "handy.end_islands_fine": "Keep Small Islands",
@@ -545,6 +559,9 @@ const EN_US: &str = r#"{
   "handy.value.high": "High",
   "handy.value.ultra": "Ultra",
   "handy.value.extreme": "Extreme",
+  "handy.value.maximum": "Maximum",
+  "handy.hold_fps": "Hold 60 fps",
+  "handy.hold_fps.about": "When far terrain plans too many tiles, it gets a little coarser until 60 fps hold again. Off: always the chosen quality.",
   "handy.value.auto": "Auto"
 }"#;
 

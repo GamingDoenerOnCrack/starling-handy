@@ -40,7 +40,11 @@ pub(super) fn coarseness_at(coarseness: u8, distance: i64, detail: i32) -> u8 {
 /// is on: `handy::plan_key` is then (0, 0, NO_FOCUS) and the plan is Sunrise's.
 pub(super) fn threshold(threshold: i64, key: super::TileKey, camera: [i32; 2]) -> i64 {
     use sunrise_level::handy as h;
-    let (finer, coarser, yaw, zoom) = h::plan_key();
+    let (finer, coarser, yaw, zoom, full) = h::plan_key();
+    // End Quality Maximum: single blocks within its radius, whatever the distance.
+    if full > 0 && key.distance(camera) <= full as i32 {
+        return i64::MAX / 4;
+    }
     let mut finer = finer;
     let [ox, _, oz] = key.origin();
     let half = f64::from(key.size()) / 2.0;

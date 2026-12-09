@@ -54,6 +54,13 @@ pub static BATTERY: AtomicBool = AtomicBool::new(false);
 pub static DECORATION_BOOST: AtomicBool = AtomicBool::new(false);
 /// New far terrain pages reach far terrain a few at a time, not all in one frame.
 pub static GENTLE_REFRESH: AtomicBool = AtomicBool::new(true);
+/// Hold 60 fps: far terrain is made coarser while it plans more tiles than a phone lists in a
+/// frame (sunrise-client-gameplay's `far_view.rs`, `TILES_HIGH`). Off by default: it changes
+/// the picture when it steps in.
+pub static HOLD_FPS: AtomicBool = AtomicBool::new(false);
+/// End Quality Maximum's full-detail radius (blocks), 0 without it: every far tile within it is
+/// planned down to single blocks (`lod/handy.rs`).
+pub static FULL_RADIUS: AtomicU32 = AtomicU32::new(0);
 
 // ---- Live values, set by the game each frame ----
 
@@ -91,6 +98,12 @@ pub const AUTO_TARGET_MS: f32 = 12.0;
 pub const AUTO_MAX: u8 = 10;
 /// End Quality Extreme.
 pub const EXTREME: u8 = 4;
+/// End Quality Maximum: single blocks everywhere within `MAXIMUM_CHUNKS` (or the End Reach,
+/// when that is less), Extreme beyond.
+pub const MAXIMUM: u8 = 5;
+/// Maximum's full-detail radius at most, in chunks: about 20,000 single-chunk tiles, what the
+/// phone still lists at 60 fps.
+pub const MAXIMUM_CHUNKS: u32 = 80;
 /// Degrees the focus yaw is rounded to: turning a little does not plan far terrain again.
 pub const FOCUS_STEP: i32 = 30;
 /// Half the focus cone, in degrees: more than the screen's, so a turn finds it ready.
@@ -117,12 +130,13 @@ pub fn put(value: &AtomicU8, to: u8) {
 }
 
 /// What far terrain's plan depends on beyond Sunrise's own inputs: a change plans it again.
-pub fn plan_key() -> (u8, u8, i32, u64) {
+pub fn plan_key() -> (u8, u8, i32, u64, u32) {
     (
         FINER.load(R),
         COARSER.load(R),
         FOCUS_YAW.load(R),
         ZOOM_AIM.load(R),
+        FULL_RADIUS.load(R),
     )
 }
 
@@ -264,6 +278,9 @@ pub fn zoom_boost_cap(cap: i32) -> i32 {
 pub fn detail_level(default: u8) -> u8 {
     if !IN_END.load(R) {
         default
+    } else if END_QUALITY.load(R) == MAXIMUM {
+        // Every tile within the full-detail radius is single chunks: generated in full.
+        default.max(END_DETAIL_LEVEL + 1)
     } else if END_QUALITY.load(R) == EXTREME {
         default.max(END_DETAIL_LEVEL + 1)
     } else if END_SEED_DETAIL.load(R) {
