@@ -14,8 +14,8 @@ use winit::keyboard::KeyCode;
 
 /// Holding the zoom key: at least this much.
 const HOLD: f32 = 4.0;
-/// The most a pinch zooms: from 50,000 blocks up, an Enderman on the main island is about 20
-/// pixels across (at 512x, measured on the phone: 4 pixels).
+/// The most a pinch zooms: from 50,000 blocks up, a block on the main island is about 20 pixels
+/// and an Enderman about 12 (measured on the phone; at 512x it was 4).
 const MAX: f32 = 2048.0;
 /// A pinch's zoom grows with the fingers' spread to this power: two wide pinches reach `MAX`.
 const PINCH_POWER: f32 = 2.0;
