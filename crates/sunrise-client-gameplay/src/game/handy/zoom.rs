@@ -120,6 +120,41 @@ pub(in crate::game) fn settle_aim(
     aim.applied
 }
 
+/// The fork's zoom aim far terrain plans for (`sunrise_level::handy::ZOOM_AIM`): wanted, since
+/// when, and applied.
+static HANDY_AIM: Mutex<(u64, Option<Instant>, u64)> = Mutex::new((0, None, 0));
+/// How long the fork's zoom aim stays after the zoom ends: a quick second zoom finds it ready.
+const HANDY_AIM_KEEP: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// The fork's zoom, as far terrain sees it: `Some((yaw, pitch, field of view, magnification,
+/// camera height))` while zoomed. The cone is what the zoomed view covers (corners included),
+/// rounded to a fraction of it so panning slowly doesn't plan again each frame, and it applies
+/// once it held still for `AIM_SETTLE`. Far terrain plans for it alone; Sunrise's own wedge
+/// (`lod_aim`) stays for the spyglass.
+pub(in crate::game) fn handy_aim(view: Option<(f32, f32, f32, f32, f64)>) {
+    use sunrise_level::handy as h;
+    let wanted = view.map_or(0, |(yaw, pitch, fov, magnification, camera_y)| {
+        let boost = (magnification.round() as u32).min(u32::from(h::get(&h::ZOOM_BOOST)));
+        if boost < 2 {
+            return 0;
+        }
+        let step = (fov * 0.25).clamp(0.2, 5.0);
+        let round = |a: f32| (a / step).round() * step;
+        h::pack_zoom_aim(round(yaw), round(pitch), fov * 1.25 + step, boost, camera_y)
+    });
+    let now = Instant::now();
+    let mut aim = HANDY_AIM.lock().unwrap_or_else(|e| e.into_inner());
+    if aim.0 != wanted || aim.1.is_none() {
+        aim.0 = wanted;
+        aim.1 = Some(now);
+    }
+    let settle = if wanted != 0 { AIM_SETTLE } else { HANDY_AIM_KEEP };
+    if aim.2 != wanted && aim.1.is_some_and(|t| now.duration_since(t) >= settle) {
+        aim.2 = wanted;
+        h::ZOOM_AIM.store(wanted, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl crate::game::ClientGame<'_> {
     /// The field of view `degrees` with the zoom applied, the zoom easing toward its target.
     pub(in crate::game) fn handy_zoom_fov(&self, degrees: f32) -> f32 {

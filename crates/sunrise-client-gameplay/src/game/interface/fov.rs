@@ -241,15 +241,27 @@ impl ClientGame<'_> {
         &self,
         camera: [f64; 3],
     ) -> Option<sunrise_client::lod::ZoomAim> {
-        // Handy fork: the fork's zoom sharpens far terrain too (game/handy/zoom.rs).
-        if !self.client.settings.extras.lod_zoom_detail
-            && !crate::game::client_side::handy_zoom::zooming()
-        {
-            return None;
-        }
         let yaw = self
             .camera_subject()
             .map_or(self.common.yaw, |c| c.camera.y_rot);
+        // Handy fork: the fork's zoom sharpens far terrain where it looks, through a cone of its
+        // own (game/handy/zoom.rs); Sunrise's wedge stays for the spyglass.
+        let handy = crate::game::client_side::handy_zoom::zooming();
+        crate::game::client_side::handy_zoom::handy_aim(handy.then(|| {
+            let pitch = self
+                .camera_subject()
+                .map_or(self.common.pitch, |c| c.camera.x_rot);
+            (
+                yaw,
+                pitch,
+                self.fov_degrees(1.0, camera),
+                self.zoom_magnification(camera),
+                camera[1],
+            )
+        }));
+        if handy || !self.client.settings.extras.lod_zoom_detail {
+            return None;
+        }
         // Handy fork: settled, so the zoom easing in doesn't plan far terrain every frame
         // (game/handy/zoom.rs).
         crate::game::client_side::handy_zoom::settle_aim(sunrise_client::lod::ZoomAim::new(

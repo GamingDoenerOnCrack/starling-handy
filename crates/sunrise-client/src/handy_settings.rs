@@ -192,9 +192,9 @@ static CHOICES: [Choice; 3] = [
         value: &h::ZOOM_BOOST,
         steps: &[
             (3, "3", "handy.value.normal"),
-            (5, "5", "handy.value.high"),
-            (12, "12", "handy.value.ultra"),
-            (24, "24", "handy.value.extreme"),
+            (8, "8", "handy.value.high"),
+            (24, "24", "handy.value.ultra"),
+            (64, "64", "handy.value.extreme"),
         ],
         default: 3,
     },

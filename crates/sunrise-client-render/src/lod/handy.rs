@@ -40,18 +40,18 @@ pub(super) fn coarseness_at(coarseness: u8, distance: i64, detail: i32) -> u8 {
 /// is on: `handy::plan_key` is then (0, 0, NO_FOCUS) and the plan is Sunrise's.
 pub(super) fn threshold(threshold: i64, key: super::TileKey, camera: [i32; 2]) -> i64 {
     use sunrise_level::handy as h;
-    let (finer, coarser, yaw) = h::plan_key();
+    let (finer, coarser, yaw, zoom) = h::plan_key();
     let mut finer = finer;
-    if yaw != h::NO_FOCUS {
-        let [ox, _, oz] = key.origin();
-        let half = f64::from(key.size()) / 2.0;
-        let dx = f64::from(ox) + half - f64::from(camera[0]);
-        let dz = f64::from(oz) + half - f64::from(camera[1]);
-        if h::in_focus(yaw, dx, dz, half * std::f64::consts::SQRT_2) {
-            finer = finer.saturating_add(h::FOCUS_FINER);
-        }
+    let [ox, _, oz] = key.origin();
+    let half = f64::from(key.size()) / 2.0;
+    let dx = f64::from(ox) + half - f64::from(camera[0]);
+    let dz = f64::from(oz) + half - f64::from(camera[1]);
+    let radius = half * std::f64::consts::SQRT_2;
+    if yaw != h::NO_FOCUS && h::in_focus(yaw, dx, dz, radius) {
+        finer = finer.saturating_add(h::FOCUS_FINER);
     }
-    h::scaled(threshold, finer, coarser)
+    // The fork's zoom: where the zoomed view looks, as fine as the zoom magnifies.
+    h::scaled(threshold, finer, coarser).saturating_mul(h::zoom_boost_at(zoom, dx, dz, radius))
 }
 
 /// The coarsest tile level whose chunks are generated in full: Sunrise's `default`, deeper in the

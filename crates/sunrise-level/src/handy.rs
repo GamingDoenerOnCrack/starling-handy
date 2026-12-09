@@ -27,8 +27,9 @@ pub static FOCUS: AtomicBool = AtomicBool::new(false);
 /// Standing still a moment (or zooming) makes far terrain finer, until the player moves again.
 pub static LOOKOUT: AtomicBool = AtomicBool::new(false);
 /// How much finer a zoom may make far terrain where it looks (`lod_data::ZoomAim`): 3 is
-/// Sunrise's own cap (`MAX_ZOOM_BOOST`), up to `ZOOM_BOOST_MAX` for the fork's 64x zoom. The cone
-/// narrows as the zoom grows, so the extra tiles stay about as many as the boost, not its square.
+/// Sunrise's own cap (`MAX_ZOOM_BOOST`), up to 64 for the fork's 64x zoom ([`ZOOM_AIM`]: its
+/// cone is what the zoomed view sees, so a boost as large as the zoom keeps far terrain's cells
+/// as small on screen as unzoomed).
 pub static ZOOM_BOOST: AtomicU8 = AtomicU8::new(3);
 /// Far terrain from the world's saved chunks at every distance (sunrise-sim's `handy_lod.rs`).
 pub static FAR_SAVED: AtomicBool = AtomicBool::new(true);
@@ -112,8 +113,73 @@ pub fn put(value: &AtomicU8, to: u8) {
 }
 
 /// What far terrain's plan depends on beyond Sunrise's own inputs: a change plans it again.
-pub fn plan_key() -> (u8, u8, i32) {
-    (FINER.load(R), COARSER.load(R), FOCUS_YAW.load(R))
+pub fn plan_key() -> (u8, u8, i32, u64) {
+    (
+        FINER.load(R),
+        COARSER.load(R),
+        FOCUS_YAW.load(R),
+        ZOOM_AIM.load(R),
+    )
+}
+
+/// The fork's zoom, settled (sunrise-client-gameplay's `game/handy/zoom.rs`): where it looks
+/// and how much finer far terrain gets there ([`pack_zoom_aim`]), 0 for none. Unlike Sunrise's
+/// `ZoomAim`, a flat wedge from the camera to the horizon, this is the narrow cone the zoomed
+/// view really sees, up and down too: from 8,000 blocks up at 64x it is a few hundred blocks of
+/// ground, refined down to single blocks, and the rest of far terrain stays as it was.
+pub static ZOOM_AIM: AtomicU64 = AtomicU64::new(0);
+/// Ground height the zoom's cone is aimed at, and how far above or below it terrain may lie.
+const ZOOM_GROUND_Y: f64 = 64.0;
+const ZOOM_GROUND_SLACK: f64 = 160.0;
+
+/// `ZOOM_AIM`'s value: the view's yaw and pitch (degrees, vanilla's), the cone's half-angle,
+/// the boost, and the camera's height.
+pub fn pack_zoom_aim(yaw: f32, pitch: f32, half: f32, boost: u32, camera_y: f64) -> u64 {
+    let yaw = ((yaw + 180.0).rem_euclid(360.0) - 180.0) * 10.0;
+    let pitch = pitch.clamp(-90.0, 90.0) * 10.0;
+    let half = (half * 100.0).clamp(1.0, 65_535.0);
+    let boost = boost.clamp(2, 255);
+    let y = (camera_y / 128.0).round().clamp(-127.0, 127.0) as i8;
+    u64::from(yaw.round() as i16 as u16)
+        | u64::from(pitch.round() as i16 as u16) << 16
+        | u64::from(half.round() as u16) << 32
+        | u64::from(boost) << 48
+        | u64::from(y as u8) << 56
+}
+
+/// How many times further a tile `dx`, `dz` blocks from the camera (its centre), `radius` blocks
+/// across, splits for the zoom `aim` ([`ZOOM_AIM`]): its boost inside the cone, 1 outside.
+pub fn zoom_boost_at(aim: u64, dx: f64, dz: f64, radius: f64) -> i64 {
+    if aim == 0 {
+        return 1;
+    }
+    let yaw = f64::from((aim & 0xffff) as u16 as i16) / 10.0;
+    let pitch = f64::from((aim >> 16 & 0xffff) as u16 as i16) / 10.0;
+    let half = f64::from((aim >> 32 & 0xffff) as u16) / 100.0;
+    let boost = (aim >> 48 & 0xff) as i64;
+    let camera_y = f64::from((aim >> 56) as u8 as i8) * 128.0;
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    // Vanilla's view vector: yaw 0 looks toward +z, pitch down is positive.
+    let dir = [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ];
+    let dy = ZOOM_GROUND_Y - camera_y;
+    let flat = (dx * dx + dz * dz).sqrt();
+    let len = (flat * flat + dy * dy).sqrt();
+    if len <= radius + ZOOM_GROUND_SLACK {
+        return boost;
+    }
+    let cos = ((dx * dir[0] + dy * dir[1] + dz * dir[2]) / len).clamp(-1.0, 1.0);
+    // The tile's own size, and the terrain's height above or below the ground it is aimed at,
+    // widen the cone, so a tile on its edge counts in.
+    let widen = (radius / len).min(1.0).asin() + (ZOOM_GROUND_SLACK / len).min(1.0).asin();
+    if cos.acos() <= half.to_radians() + widen {
+        boost
+    } else {
+        1
+    }
 }
 
 /// The distance where a tile splits, `split`, with the fork's extra detail: `finer` quarter steps
@@ -144,11 +210,10 @@ pub fn in_focus(yaw: i32, dx: f64, dz: f64, radius: f64) -> bool {
 }
 
 /// How much finer a zoom may make far terrain (`ZoomAim`), `cap` Sunrise's own.
+/// Sunrise's own wide wedge (the spyglass) stays near its cap: its tiles grow with the square.
 pub fn zoom_boost_cap(cap: i32) -> i32 {
-    i32::from(ZOOM_BOOST.load(R)).clamp(cap, ZOOM_BOOST_MAX)
+    i32::from(ZOOM_BOOST.load(R)).clamp(cap, 5)
 }
-/// The most the Handy page lets a zoom boost far terrain.
-pub const ZOOM_BOOST_MAX: i32 = 32;
 
 /// The coarsest far tile level whose chunks are generated in full, Sunrise's `default` but in the
 /// End with `END_SEED_DETAIL`.

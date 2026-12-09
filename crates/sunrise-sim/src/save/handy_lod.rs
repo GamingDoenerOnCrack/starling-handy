@@ -319,13 +319,24 @@ pub(super) fn end_union(
     }
     let mut scratch: Box<[Column; 256]> = Box::new(std::array::from_fn(|_| Column::default()));
     let mut out = Vec::with_capacity(side * side);
+    // Cells as wide as the pages' median levels (`END_UNION_LEVELS`) keep an island only where
+    // two of the four samples hold one, as the pages do: one in four made the far End a solid
+    // carpet beside the sparse islands the pages showed.
+    let need = if stride >= 16 << END_UNION_LEVELS { 2 } else { 1 };
     for cz in 0..side {
         for cx in 0..side {
             let at = |dx: usize, dz: usize| &fine[(cz * 2 + dz) * fine_side + cx * 2 + dx];
+            let mut held = 0;
             for (slot, (dx, dz)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                scratch[[0, 1, 16, 17][slot]] = at(dx, dz).clone();
+                let column = at(dx, dz);
+                held += usize::from(!column.spans.is_empty());
+                scratch[[0, 1, 16, 17][slot]] = column.clone();
             }
-            out.push(Column::reduced(&scratch, 0, 0, 2));
+            out.push(if held >= need {
+                Column::reduced(&scratch, 0, 0, 2)
+            } else {
+                Column::default()
+            });
         }
     }
     out

@@ -869,7 +869,7 @@ pub struct Lod {
     /// A finished mesh job may have changed the selection of its ancestors.
     reselect: bool,
     // Handy fork: and the fork's own plan inputs (`sunrise_level::handy::plan_key`).
-    area: Option<([i32; 2], i32, u32, i32, u8, Option<ZoomAim>, (u8, u8, i32))>,
+    area: Option<([i32; 2], i32, u32, i32, u8, Option<ZoomAim>, (u8, u8, i32, u64))>,
     plan: Plan,
     /// How much coarser than Full far detail is (`set_far_coarseness`).
     far_coarseness: u8,
