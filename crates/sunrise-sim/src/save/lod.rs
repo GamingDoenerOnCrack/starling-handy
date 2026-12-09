@@ -73,6 +73,12 @@ impl<G: ChunkGenerator> sunrise_level::chunk_streamer::LodSampler for SavedLodSa
         self.inner.set_approximate(approximate);
     }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
+        // Handy fork: a sweep skips what the pages hold itself and asks for thousands of chunks
+        // at a time: straight to the generator (save/handy_lod.rs).
+        if super::handy_lod::in_sweep() {
+            self.inner.request_detail(chunks, center);
+            return;
+        }
         let mut missing = Vec::new();
         for &key in chunks {
             // Generated chunks from earlier sessions answer only these

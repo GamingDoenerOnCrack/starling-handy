@@ -365,8 +365,11 @@ pub struct Sweep {
 
 static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
 static SWEEP_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Chunks asked for at once: a sweep's step.
-const SWEEP_STEP: usize = 256;
+/// Chunks a sweep keeps asked for: 32 of the decoration's 8x8 batches, a few seconds of work for
+/// every thread.
+const SWEEP_WINDOW: usize = 2048;
+/// A sweep asks for its window again at most this often when it grew.
+const SWEEP_ASK: Duration = Duration::from_millis(400);
 /// A step that brings nothing back this long is given up.
 const SWEEP_STALL: Duration = Duration::from_secs(120);
 
@@ -382,7 +385,7 @@ pub fn sweep_dimension() -> Option<String> {
 /// kept (the generator's far cache and the seed pages), never saved as a chunk. False when far
 /// terrain hasn't started there yet (LOD Distance off) or a sweep runs.
 pub fn sweep_start(radius: u32) -> bool {
-    let Some((_, factory)) = lock(&FACTORY).clone() else {
+    let Some((root, factory)) = lock(&FACTORY).clone() else {
         return false;
     };
     let mut sweep = lock(&SWEEP);
@@ -409,7 +412,7 @@ pub fn sweep_start(radius: u32) -> bool {
     let spawned = std::thread::Builder::new()
         .name("handy-sweep".into())
         .spawn(move || {
-            run_sweep(factory, chunks);
+            run_sweep(factory, root, chunks);
             h::set(&h::SWEEP, false);
             if let Some(s) = lock(&SWEEP).as_mut() {
                 s.finished = true;
@@ -433,49 +436,96 @@ pub(super) fn in_sweep() -> bool {
     SWEEPING.with(std::cell::Cell::get)
 }
 
-fn run_sweep(factory: Factory, chunks: Vec<(i32, i32)>) {
+fn run_sweep(factory: Factory, root: PathBuf, chunks: Vec<(i32, i32)>) {
     SWEEPING.with(|s| s.set(true));
     let mut sampler = factory();
+    let pyramid = lock(&PYRAMIDS).get(&root).cloned();
+    let mut known = Known::default();
     let began = Instant::now();
     let mut done = 0;
-    for step in chunks.chunks(SWEEP_STEP) {
-        let mut missing: std::collections::HashSet<(i32, i32)> = step.iter().copied().collect();
-        let center = [step[0].0 * 16 + 8, step[0].1 * 16 + 8];
-        let mut heard = Instant::now();
-        let mut asked: Option<Instant> = None;
-        while !missing.is_empty() {
-            if SWEEP_CANCEL.load(AtomicOrdering::Relaxed) {
-                return;
-            }
-            // The decoration threads take what the last request wanted: ask again now and then.
-            if asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-                let wanted: Vec<_> = missing.iter().copied().collect();
-                sampler.request_detail(&wanted, center);
-                asked = Some(Instant::now());
-            }
-            let details = sampler.drain_details();
-            if !details.is_empty() {
-                heard = Instant::now();
-            }
-            for (key, _) in details {
-                if missing.remove(&key) {
-                    done += 1;
-                }
-            }
-            if heard.elapsed() > SWEEP_STALL {
-                log::warn!("Handy: Fernsicht-Lauf: {} Chunks kamen nicht", missing.len());
-                done += missing.len();
-                break;
-            }
-            if let Some(s) = lock(&SWEEP).as_mut() {
-                s.done = done;
-                s.per_second = done as f32 / began.elapsed().as_secs_f32().max(0.1);
-            }
-            std::thread::sleep(Duration::from_millis(50));
+    let mut next = 0;
+    let mut pending: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut heard = Instant::now();
+    let mut asked: Option<Instant> = None;
+    loop {
+        if SWEEP_CANCEL.load(AtomicOrdering::Relaxed) {
+            return;
         }
+        // Keep a window of chunks asked for, so every decoration thread always has a batch: a
+        // step at a time, the threads waited for the step's slowest batch, and three of the
+        // phone's eight cores idled. Chunks the pages hold already (saved, or an earlier sweep)
+        // are skipped, so a sweep started again goes on where the last one stopped.
+        let before = pending.len();
+        while pending.len() < SWEEP_WINDOW && next < chunks.len() {
+            let key = chunks[next];
+            next += 1;
+            if pyramid.as_ref().is_some_and(|p| known.holds(p, key)) {
+                done += 1;
+            } else {
+                pending.insert(key);
+            }
+        }
+        if pending.is_empty() {
+            break;
+        }
+        if pending.len() > before && asked.is_none_or(|t| t.elapsed() >= SWEEP_ASK)
+            || asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            let wanted: Vec<_> = pending.iter().copied().collect();
+            sampler.request_detail(&wanted, [0, 0]);
+            asked = Some(Instant::now());
+        }
+        let details = sampler.drain_details();
+        if !details.is_empty() {
+            heard = Instant::now();
+        }
+        for (key, _) in details {
+            if pending.remove(&key) {
+                done += 1;
+            }
+        }
+        if heard.elapsed() > SWEEP_STALL {
+            log::warn!("Handy: Fernsicht-Lauf: {} Chunks kamen nicht", pending.len());
+            done += pending.len();
+            pending.clear();
+            heard = Instant::now();
+        }
+        if let Some(s) = lock(&SWEEP).as_mut() {
+            s.done = done;
+            s.per_second = done as f32 / began.elapsed().as_secs_f32().max(0.1);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     if let Some(s) = lock(&SWEEP).as_mut() {
         s.done = s.total;
+    }
+}
+
+/// Which chunks of a region the pages hold already (saved, or seeded by an earlier sweep), the
+/// last few regions asked about.
+#[derive(Default)]
+struct Known {
+    regions: HashMap<(i32, i32), Vec<bool>>,
+}
+
+impl Known {
+    fn holds(&mut self, pyramid: &Pyramid, (x, z): (i32, i32)) -> bool {
+        let region = (x.div_euclid(PAGE), z.div_euclid(PAGE));
+        if !self.regions.contains_key(&region) {
+            if self.regions.len() >= 64 {
+                self.regions.clear();
+            }
+            let page = pyramid.page(0, region.0, region.1);
+            let seed = pyramid.seed_cells(region);
+            let cells = (0..CELLS)
+                .map(|i| {
+                    page.as_ref().is_some_and(|p| p.cells[i].is_some())
+                        || seed.as_ref().is_some_and(|s| s[i].is_some())
+                })
+                .collect();
+            self.regions.insert(region, cells);
+        }
+        self.regions[&region][(z.rem_euclid(PAGE) * PAGE + x.rem_euclid(PAGE)) as usize]
     }
 }
 
